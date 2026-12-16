@@ -15,6 +15,8 @@ jobs:
           components: miri
       - name: Run core library and decoder tests under Miri
         run: cargo +nightly miri test --lib --test fhbin --test golden --test fuzz_smoke --test limits
+      - name: Run format adapter consistency tests under Miri
+        run: cargo +nightly miri test --test format_matrix
 
   fuzz:
     runs-on: ubuntu-latest
@@ -24,7 +26,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      - name: Build fuzz target
-        run: cargo +nightly fuzz build fhbin_decode
-      - name: Short fuzz run with committed seeds
-        run: cargo +nightly fuzz run fhbin_decode -- -max_total_time=60 -rss_limit_mb=2048
+      - name: Build fuzz targets
+        run: cargo +nightly fuzz build
+      - name: Short fuzz runs with committed seeds
+        run: |
+          cargo +nightly fuzz run fhbin_decode -- -max_total_time=60 -rss_limit_mb=2048
+          cargo +nightly fuzz run format_json -- -max_total_time=30 -rss_limit_mb=2048
+          cargo +nightly fuzz run format_toml -- -max_total_time=30 -rss_limit_mb=2048
+          cargo +nightly fuzz run format_msgpack -- -max_total_time=30 -rss_limit_mb=2048

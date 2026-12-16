@@ -9,11 +9,32 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-fh_data = { path = ".." }
+fh_data = { path = "..", features = ["json", "toml", "msgpack"] }
 
 [[bin]]
 name = "fhbin_decode"
 path = "fuzz_targets/fhbin_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format_json"
+path = "fuzz_targets/format_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format_toml"
+path = "fuzz_targets/format_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format_msgpack"
+path = "fuzz_targets/format_msgpack.rs"
 test = false
 doc = false
 bench = false
