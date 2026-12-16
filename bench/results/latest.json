@@ -1,0 +1,526 @@
+{
+  "fh_data_bench": {
+    "corpora": {
+      "small_object_members": 5,
+      "typical_bytes": 121999,
+      "typical_bytes_per_node": 13.554,
+      "typical_nodes": 9001,
+      "wide_object_members": 1024
+    },
+    "environment": {
+      "arch": "aarch64",
+      "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+      "cpu": "Apple M5 Max",
+      "fh_data_version": "0.1.0",
+      "memory_bytes": 137438953472,
+      "os": "macos",
+      "profile": "bench/release: opt-level=3, lto=\"thin\", codegen-units=1",
+      "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+      "threads": "single-threaded",
+      "uname": "Darwin baideMacBook-Pro.local 27.0.0 Darwin Kernel Version 27.0.0: Tue Aug 11 21:06:40 PDT 2026; root:xnu-13432.1.9~1/RELEASE_ARM64_T6050 arm64"
+    },
+    "generated_unix_secs": 1797418275,
+    "method": "single-threaded release bench, 7 samples, median; fixed corpora",
+    "metrics": {
+      "docbuilder_new_mobjects_per_s": {
+        "goal": 15.0,
+        "pass": true,
+        "pass_line": 10.0,
+        "value": 16.972
+      },
+      "docbuilder_reuse_mobjects_per_s": {
+        "goal": 25.0,
+        "pass": true,
+        "pass_line": 15.0,
+        "value": 35.796
+      },
+      "docmut_construct_mobjects_per_s": {
+        "goal": 15.0,
+        "pass": true,
+        "pass_line": 10.0,
+        "value": 16.755
+      },
+      "fhbin_decode_mnodes_per_s": {
+        "decode_gbs": 3.671,
+        "decode_gbs_pass_line": 2.4,
+        "goal": 250.0,
+        "ns_per_decode": 33234.076,
+        "pass": true,
+        "pass_line": 200.0,
+        "value": 270.836
+      },
+      "fhbin_encode_gbs": {
+        "goal": 2.0,
+        "pass": true,
+        "pass_line": 1.0,
+        "reuse_gbs": 3.455,
+        "reuse_ns_per_call": 35313.532,
+        "value": 3.388
+      },
+      "key_lookup_8_ns": {
+        "goal": 12.0,
+        "pass": true,
+        "pass_line": 25.0,
+        "value": 8.739
+      },
+      "key_lookup_large_indexed_ns": {
+        "goal": 40.0,
+        "pass": true,
+        "pass_line": 80.0,
+        "value": 8.524
+      },
+      "scalar_get_ns": {
+        "goal": 1.0,
+        "pass": true,
+        "pass_line": 2.0,
+        "value": 0.238
+      },
+      "sequential_traversal_mnodes_per_s": {
+        "pass": true,
+        "pass_line": 150.0,
+        "value": 8020.337
+      },
+      "small_array_random_access_ns": {
+        "goal": 8.0,
+        "pass": true,
+        "pass_line": 15.0,
+        "value": 1.674
+      },
+      "subtree_skip_ns": {
+        "goal": 5.0,
+        "pass": true,
+        "pass_line": 10.0,
+        "value": 0.245
+      },
+      "wide_object_batch_insert_5000": {
+        "members_per_s_millions": 0.182,
+        "ns_per_batch": 27520125.0
+      }
+    },
+    "reproduce": "cargo bench"
+  },
+  "msgpack_compare": {
+    "comparison_baseline": "best of rmp-serde/rmpv/zerompk (min payload size, max throughput rate, min latency)",
+    "corpora": {
+      "deep_nested": {
+        "corpus_name": "deep_nested",
+        "fh_data": {
+          "decode_gbs_logical": 0.022,
+          "decode_gbs_payload": 0.421,
+          "decode_ns": 553.201,
+          "encode_gbs_logical": 0.042,
+          "encode_gbs_payload": 0.81,
+          "encode_ns": 287.531,
+          "payload_bytes": 233.0
+        },
+        "ratios_vs_mp_best": {
+          "decode_latency_speedup": 3.581,
+          "decode_logical_ratio": 3.581,
+          "decode_payload_ratio": 7.799,
+          "encode_latency_speedup": 1.982,
+          "encode_logical_ratio": 1.982,
+          "encode_payload_ratio": 4.317,
+          "payload_size_ratio": 2.178
+        },
+        "raw_logical_bytes": 12.0,
+        "rmp_serde": {
+          "decode_gbs_logical": 0.005,
+          "decode_gbs_payload": 0.043,
+          "decode_ns": 2481.546,
+          "encode_gbs_logical": 0.013,
+          "encode_gbs_payload": 0.113,
+          "encode_ns": 944.713,
+          "payload_bytes": 107.0
+        },
+        "rmpv": {
+          "decode_gbs_logical": 0.004,
+          "decode_gbs_payload": 0.038,
+          "decode_ns": 2785.485,
+          "encode_gbs_logical": 0.015,
+          "encode_gbs_payload": 0.134,
+          "encode_ns": 798.442,
+          "payload_bytes": 107.0
+        },
+        "zerompk": {
+          "decode_gbs_logical": 0.006,
+          "decode_gbs_payload": 0.054,
+          "decode_ns": 1981.25,
+          "encode_gbs_logical": 0.021,
+          "encode_gbs_payload": 0.188,
+          "encode_ns": 569.982,
+          "payload_bytes": 107.0
+        }
+      },
+      "numeric_dense": {
+        "corpus_name": "numeric_dense",
+        "fh_data": {
+          "decode_gbs_logical": 3.795,
+          "decode_gbs_payload": 1.985,
+          "decode_ns": 1054.153,
+          "encode_gbs_logical": 4.691,
+          "encode_gbs_payload": 2.453,
+          "encode_ns": 852.765,
+          "payload_bytes": 2092.0
+        },
+        "ratios_vs_mp_best": {
+          "decode_latency_speedup": 2.087,
+          "decode_logical_ratio": 2.087,
+          "decode_payload_ratio": 2.229,
+          "encode_latency_speedup": 1.148,
+          "encode_logical_ratio": 1.148,
+          "encode_payload_ratio": 1.227,
+          "payload_size_ratio": 1.068
+        },
+        "raw_logical_bytes": 4000.0,
+        "rmp_serde": {
+          "decode_gbs_logical": 1.16,
+          "decode_gbs_payload": 0.568,
+          "decode_ns": 3447.329,
+          "encode_gbs_logical": 2.212,
+          "encode_gbs_payload": 1.083,
+          "encode_ns": 1808.283,
+          "payload_bytes": 1958.0
+        },
+        "rmpv": {
+          "decode_gbs_logical": 1.566,
+          "decode_gbs_payload": 0.766,
+          "decode_ns": 2554.845,
+          "encode_gbs_logical": 3.246,
+          "encode_gbs_payload": 1.589,
+          "encode_ns": 1232.177,
+          "payload_bytes": 1958.0
+        },
+        "zerompk": {
+          "decode_gbs_logical": 1.818,
+          "decode_gbs_payload": 0.89,
+          "decode_ns": 2199.617,
+          "encode_gbs_logical": 4.086,
+          "encode_gbs_payload": 2.0,
+          "encode_ns": 979.025,
+          "payload_bytes": 1958.0
+        }
+      },
+      "repeated_keys": {
+        "corpus_name": "repeated_keys",
+        "fh_data": {
+          "decode_gbs_logical": 4.071,
+          "decode_gbs_payload": 1.034,
+          "decode_ns": 6410.77,
+          "encode_gbs_logical": 3.579,
+          "encode_gbs_payload": 0.909,
+          "encode_ns": 7293.513,
+          "payload_bytes": 6631.0
+        },
+        "ratios_vs_mp_best": {
+          "decode_latency_speedup": 3.576,
+          "decode_logical_ratio": 3.576,
+          "decode_payload_ratio": 0.967,
+          "encode_latency_speedup": 1.09,
+          "encode_logical_ratio": 1.09,
+          "encode_payload_ratio": 0.295,
+          "payload_size_ratio": 0.27
+        },
+        "raw_logical_bytes": 26100.0,
+        "rmp_serde": {
+          "decode_gbs_logical": 0.55,
+          "decode_gbs_payload": 0.517,
+          "decode_ns": 47422.98,
+          "encode_gbs_logical": 1.354,
+          "encode_gbs_payload": 1.272,
+          "encode_ns": 19269.773,
+          "payload_bytes": 24519.0
+        },
+        "rmpv": {
+          "decode_gbs_logical": 0.603,
+          "decode_gbs_payload": 0.566,
+          "decode_ns": 43298.491,
+          "encode_gbs_logical": 2.534,
+          "encode_gbs_payload": 2.38,
+          "encode_ns": 10300.0,
+          "payload_bytes": 24519.0
+        },
+        "zerompk": {
+          "decode_gbs_logical": 1.138,
+          "decode_gbs_payload": 1.069,
+          "decode_ns": 22927.183,
+          "encode_gbs_logical": 3.282,
+          "encode_gbs_payload": 3.083,
+          "encode_ns": 7952.487,
+          "payload_bytes": 24519.0
+        }
+      },
+      "small_doc": {
+        "corpus_name": "small_doc",
+        "fh_data": {
+          "decode_gbs_logical": 0.991,
+          "decode_gbs_payload": 1.411,
+          "decode_ns": 52.461,
+          "encode_gbs_logical": 0.713,
+          "encode_gbs_payload": 1.015,
+          "encode_ns": 72.891,
+          "payload_bytes": 74.0
+        },
+        "ratios_vs_mp_best": {
+          "decode_latency_speedup": 1.6,
+          "decode_logical_ratio": 1.6,
+          "decode_payload_ratio": 2.574,
+          "encode_latency_speedup": 1.498,
+          "encode_logical_ratio": 1.498,
+          "encode_payload_ratio": 2.41,
+          "payload_size_ratio": 1.609
+        },
+        "raw_logical_bytes": 52.0,
+        "rmp_serde": {
+          "decode_gbs_logical": 0.286,
+          "decode_gbs_payload": 0.253,
+          "decode_ns": 181.735,
+          "encode_gbs_logical": 0.407,
+          "encode_gbs_payload": 0.36,
+          "encode_ns": 127.608,
+          "payload_bytes": 46.0
+        },
+        "rmpv": {
+          "decode_gbs_logical": 0.277,
+          "decode_gbs_payload": 0.245,
+          "decode_ns": 187.748,
+          "encode_gbs_logical": 0.476,
+          "encode_gbs_payload": 0.421,
+          "encode_ns": 109.202,
+          "payload_bytes": 46.0
+        },
+        "zerompk": {
+          "decode_gbs_logical": 0.62,
+          "decode_gbs_payload": 0.548,
+          "decode_ns": 83.931,
+          "encode_gbs_logical": 0.437,
+          "encode_gbs_payload": 0.387,
+          "encode_ns": 118.876,
+          "payload_bytes": 46.0
+        }
+      },
+      "string_dense": {
+        "corpus_name": "string_dense",
+        "fh_data": {
+          "decode_gbs_logical": 21.848,
+          "decode_gbs_payload": 22.528,
+          "decode_ns": 1510.164,
+          "encode_gbs_logical": 12.41,
+          "encode_gbs_payload": 12.796,
+          "encode_ns": 2658.672,
+          "payload_bytes": 34021.0
+        },
+        "ratios_vs_mp_best": {
+          "decode_latency_speedup": 3.448,
+          "decode_logical_ratio": 3.448,
+          "decode_payload_ratio": 3.45,
+          "encode_latency_speedup": 1.027,
+          "encode_logical_ratio": 1.027,
+          "encode_payload_ratio": 1.027,
+          "payload_size_ratio": 1.001
+        },
+        "raw_logical_bytes": 32994.0,
+        "rmp_serde": {
+          "decode_gbs_logical": 2.802,
+          "decode_gbs_payload": 2.887,
+          "decode_ns": 11775.294,
+          "encode_gbs_logical": 5.354,
+          "encode_gbs_payload": 5.517,
+          "encode_ns": 6162.08,
+          "payload_bytes": 33997.0
+        },
+        "rmpv": {
+          "decode_gbs_logical": 2.695,
+          "decode_gbs_payload": 2.777,
+          "decode_ns": 12241.062,
+          "encode_gbs_logical": 10.405,
+          "encode_gbs_payload": 10.721,
+          "encode_ns": 3170.92,
+          "payload_bytes": 33997.0
+        },
+        "zerompk": {
+          "decode_gbs_logical": 6.337,
+          "decode_gbs_payload": 6.53,
+          "decode_ns": 5206.391,
+          "encode_gbs_logical": 12.087,
+          "encode_gbs_payload": 12.454,
+          "encode_ns": 2729.752,
+          "payload_bytes": 33997.0
+        }
+      },
+      "typical_config": {
+        "corpus_name": "typical_config",
+        "fh_data": {
+          "decode_gbs_logical": 2.458,
+          "decode_gbs_payload": 2.119,
+          "decode_ns": 6509.152,
+          "encode_gbs_logical": 2.587,
+          "encode_gbs_payload": 2.23,
+          "encode_ns": 6185.157,
+          "payload_bytes": 13791.0
+        },
+        "ratios_vs_mp_best": {
+          "decode_latency_speedup": 3.654,
+          "decode_logical_ratio": 3.654,
+          "decode_payload_ratio": 2.986,
+          "encode_latency_speedup": 1.268,
+          "encode_logical_ratio": 1.268,
+          "encode_payload_ratio": 1.036,
+          "payload_size_ratio": 0.817
+        },
+        "raw_logical_bytes": 16000.0,
+        "rmp_serde": {
+          "decode_gbs_logical": 0.332,
+          "decode_gbs_payload": 0.35,
+          "decode_ns": 48259.221,
+          "encode_gbs_logical": 0.946,
+          "encode_gbs_payload": 0.998,
+          "encode_ns": 16904.422,
+          "payload_bytes": 16875.0
+        },
+        "rmpv": {
+          "decode_gbs_logical": 0.296,
+          "decode_gbs_payload": 0.312,
+          "decode_ns": 54071.629,
+          "encode_gbs_logical": 1.554,
+          "encode_gbs_payload": 1.639,
+          "encode_ns": 10295.071,
+          "payload_bytes": 16875.0
+        },
+        "zerompk": {
+          "decode_gbs_logical": 0.673,
+          "decode_gbs_payload": 0.71,
+          "decode_ns": 23783.195,
+          "encode_gbs_logical": 2.04,
+          "encode_gbs_payload": 2.152,
+          "encode_ns": 7841.255,
+          "payload_bytes": 16875.0
+        }
+      },
+      "wide_object": {
+        "corpus_name": "wide_object",
+        "fh_data": {
+          "decode_gbs_logical": 3.646,
+          "decode_gbs_payload": 3.225,
+          "decode_ns": 9830.925,
+          "encode_gbs_logical": 6.054,
+          "encode_gbs_payload": 5.355,
+          "encode_ns": 5920.521,
+          "payload_bytes": 31707.0
+        },
+        "ratios_vs_mp_best": {
+          "decode_latency_speedup": 1.409,
+          "decode_logical_ratio": 1.409,
+          "decode_payload_ratio": 1.425,
+          "encode_latency_speedup": 0.946,
+          "encode_logical_ratio": 0.946,
+          "encode_payload_ratio": 0.956,
+          "payload_size_ratio": 1.011
+        },
+        "raw_logical_bytes": 35840.0,
+        "rmp_serde": {
+          "decode_gbs_logical": 0.44,
+          "decode_gbs_payload": 0.385,
+          "decode_ns": 81411.453,
+          "encode_gbs_logical": 2.651,
+          "encode_gbs_payload": 2.32,
+          "encode_ns": 13518.413,
+          "payload_bytes": 31363.0
+        },
+        "rmpv": {
+          "decode_gbs_logical": 1.295,
+          "decode_gbs_payload": 1.133,
+          "decode_ns": 27684.221,
+          "encode_gbs_logical": 5.061,
+          "encode_gbs_payload": 4.429,
+          "encode_ns": 7081.056,
+          "payload_bytes": 31363.0
+        },
+        "zerompk": {
+          "decode_gbs_logical": 2.587,
+          "decode_gbs_payload": 2.264,
+          "decode_ns": 13853.365,
+          "encode_gbs_logical": 6.4,
+          "encode_gbs_payload": 5.601,
+          "encode_ns": 5599.731,
+          "payload_bytes": 31363.0
+        }
+      }
+    },
+    "environment": {
+      "arch": "aarch64",
+      "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+      "cpu": "Apple M5 Max",
+      "memory_bytes": 137438953472,
+      "os": "macos",
+      "profile": "bench/release: opt-level=3, lto=\"thin\", codegen-units=1",
+      "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+      "threads": "single-threaded",
+      "uname": "Darwin baideMacBook-Pro.local 27.0.0 Darwin Kernel Version 27.0.0: Tue Aug 11 21:06:40 PDT 2026; root:xnu-13432.1.9~1/RELEASE_ARM64_T6050 arm64",
+      "versions": {
+        "fh_data": "0.1.0",
+        "rmp": "0.8.15",
+        "rmp-serde": "1.3.1",
+        "rmpv": "1.3.1",
+        "serde": "1.0.230",
+        "serde_json": "1.0.157",
+        "zerompk": "0.8.0"
+      }
+    },
+    "generated_unix_secs": 1797418277,
+    "libraries": {
+      "rmp-serde": "serde-based generic MessagePack implementation (decode target serde_json::Value)",
+      "rmpv": "tree/Value-oriented MessagePack implementation",
+      "zerompk": "zero-copy, zero-dependency, no_std-compatible MessagePack serializer (Value tree implementation)"
+    },
+    "method": "single-threaded release bench; same fixed corpus; 7 samples median; MessagePack baseline = best of rmp-serde, rmpv and zerompk (min payload size, max throughput, min latency); throughput compared on shared logical data size (payload-based rates also reported)",
+    "prd_6_3_targets": {
+      "decode_throughput_ratio": {
+        "goal": 2.0,
+        "pass": true,
+        "pass_line": 1.5,
+        "value": 3.448
+      },
+      "encode_throughput_ratio": {
+        "goal": 1.0,
+        "pass": true,
+        "pass_line": 0.9,
+        "value": 1.148
+      },
+      "other_payload_ratio_median": {
+        "goal": 1.0,
+        "pass": true,
+        "pass_line": 1.05,
+        "value": 1.011
+      },
+      "repeated_keys_payload_ratio": {
+        "goal": 0.8,
+        "pass": true,
+        "pass_line": 0.85,
+        "value": 0.27
+      },
+      "small_doc_decode_latency_speedup": {
+        "goal": 1.2,
+        "pass": true,
+        "pass_line": 1.0,
+        "value": 1.6
+      },
+      "small_doc_encode_latency_speedup": {
+        "goal": 1.2,
+        "pass": true,
+        "pass_line": 1.0,
+        "value": 1.498
+      }
+    },
+    "reproduce": "cargo bench",
+    "summary": {
+      "decode_logical_ratio_median": 3.448,
+      "encode_logical_ratio_median": 1.148,
+      "other_corpora_size_ratio_max": 2.178,
+      "other_corpora_size_ratio_median": 1.011,
+      "repeated_keys_size_ratio": 0.27,
+      "repeated_keys_size_reduction_percent": 73.0,
+      "small_doc_decode_latency_speedup": 1.6,
+      "small_doc_encode_latency_speedup": 1.498
+    }
+  }
+}
