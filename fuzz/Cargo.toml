@@ -39,5 +39,19 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "fhbin_encode"
+path = "fuzz_targets/fhbin_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "docmut_edit"
+path = "fuzz_targets/docmut_edit.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1

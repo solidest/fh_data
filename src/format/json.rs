@@ -2,27 +2,78 @@ use super::{check_input_len, check_output_len, io_write_error, primary_len, vali
 use crate::builder::DocBuilder;
 use crate::doc::{Doc, NodeView, Store};
 use crate::error::{Error, ErrorCode, Result};
+use crate::fhbin::DecodeLimits;
 use crate::node::ValueTag;
 use crate::num::{parse_f64_bytes, parse_i64_bytes, write_f64};
 
 impl<'a> Doc<'a> {
     /// Strict RFC 8259 JSON parser. Unescaped strings and object keys borrow
     /// `src`; escaped results are copied into the document's auxiliary buffer.
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let src = r#"{"a":1,"b":"text"}"#;
+    /// let doc = Doc::from_json(src).unwrap();
+    /// assert_eq!(doc.root().get_key(b"a").unwrap().as_i64(), Some(1));
+    /// assert_eq!(doc.root().get_key(b"b").unwrap().as_str().unwrap(), "text");
+    /// ```
     pub fn from_json(src: &'a str) -> Result<Doc<'a>> {
-        parse_json_doc(src)
+        parse_json_doc(src, DecodeLimits::unlimited())
+    }
+
+    /// Strict JSON parser with explicit node/key/allocation limits.
+    ///
+    /// ```
+    /// use fh_data::{DecodeLimits, Doc, ErrorCode};
+    ///
+    /// let limits = DecodeLimits { max_nodes: 2, max_keys: 8, max_alloc_bytes: 4096 };
+    /// assert_eq!(
+    ///     Doc::from_json_with_limits("[1,2,3]", limits).unwrap_err().code(),
+    ///     ErrorCode::LimitExceeded
+    /// );
+    /// ```
+    pub fn from_json_with_limits(src: &'a str, limits: DecodeLimits) -> Result<Doc<'a>> {
+        parse_json_doc(src, limits)
     }
 
     /// Parses a UTF-8 JSON byte slice, borrowing unescaped data from `src`.
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let doc = Doc::from_json_slice(br#"[1,2,3]"#).unwrap();
+    /// assert_eq!(doc.root().len(), 3);
+    /// ```
     pub fn from_json_slice(src: &'a [u8]) -> Result<Doc<'a>> {
         let s = core::str::from_utf8(src)
             .map_err(|e| Error::new(ErrorCode::InvalidUtf8, e.valid_up_to() as u32))?;
-        parse_json_doc(s)
+        parse_json_doc(s, DecodeLimits::unlimited())
+    }
+
+    /// Parses a UTF-8 JSON byte slice with explicit node/key/allocation limits.
+    pub fn from_json_slice_with_limits(src: &'a [u8], limits: DecodeLimits) -> Result<Doc<'a>> {
+        let s = core::str::from_utf8(src)
+            .map_err(|e| Error::new(ErrorCode::InvalidUtf8, e.valid_up_to() as u32))?;
+        parse_json_doc(s, limits)
     }
 
     /// Parses owned JSON text, moving the `String` buffer into the document
     /// without copying it.
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let doc = Doc::from_json_owned(String::from("{\"a\":1}")).unwrap();
+    /// assert_eq!(doc.get_path("a").unwrap().as_i64(), Some(1));
+    /// ```
     pub fn from_json_owned(src: String) -> Result<Doc<'static>> {
-        let parsed = parse_json_doc(src.as_str())?;
+        Self::from_json_owned_with_limits(src, DecodeLimits::unlimited())
+    }
+
+    /// Parses owned JSON text with explicit node/key/allocation limits.
+    pub fn from_json_owned_with_limits(src: String, limits: DecodeLimits) -> Result<Doc<'static>> {
+        let parsed = parse_json_doc(src.as_str(), limits)?;
         let Doc { store } = parsed;
         let Store {
             nodes, keys, aux, ..
@@ -39,12 +90,26 @@ impl<'a> Doc<'a> {
     }
 
     /// Writes compact deterministic JSON into a newly allocated `String`.
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let doc = Doc::from_json(r#"{"a":[1,true]}"#).unwrap();
+    /// assert_eq!(doc.to_json_string().unwrap(), r#"{"a":[1,true]}"#);
+    /// ```
     pub fn to_json_string(&self) -> Result<String> {
         let vec = self.to_json_vec()?;
         String::from_utf8(vec).map_err(|_| Error::simple(ErrorCode::InvalidUtf8))
     }
 
     /// Writes compact deterministic JSON into a newly allocated byte buffer.
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let doc = Doc::from_json(r#"{"a":1}"#).unwrap();
+    /// assert_eq!(doc.to_json_vec().unwrap(), br#"{"a":1}"#);
+    /// ```
     pub fn to_json_vec(&self) -> Result<Vec<u8>> {
         validate_json_doc(self)?;
         let cap = primary_len(self)
@@ -62,6 +127,15 @@ impl<'a> Doc<'a> {
     ///
     /// The document is validated before any output is written. I/O failures
     /// map to `ErrorCode::InvalidOperation`.
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let doc = Doc::from_json(r#"{"a":1}"#).unwrap();
+    /// let mut out = Vec::new();
+    /// doc.write_json(&mut out).unwrap();
+    /// assert_eq!(out, br#"{"a":1}"#);
+    /// ```
     pub fn write_json(&self, out: &mut impl std::io::Write) -> Result<()> {
         validate_json_doc(self)?;
         let mut sink = IoSink { out, written: 0 };
@@ -69,7 +143,7 @@ impl<'a> Doc<'a> {
     }
 }
 
-fn parse_json_doc(src: &str) -> Result<Doc<'_>> {
+fn parse_json_doc(src: &str, limits: DecodeLimits) -> Result<Doc<'_>> {
     check_input_len(src.len())?;
     let mut p = Parser {
         src,
@@ -77,11 +151,14 @@ fn parse_json_doc(src: &str) -> Result<Doc<'_>> {
         pos: 0,
         depth: 0,
         scratch: String::new(),
+        limits,
+        limited: !limits.is_unlimited(),
         builder: DocBuilder::with_source(src.as_bytes()),
     };
     p.skip_ws();
     p.parse_value()?;
     p.skip_ws();
+    p.check_limits()?;
     if p.pos != p.bytes.len() {
         return Err(Error::new(ErrorCode::InvalidSyntax, p.pos as u32));
     }
@@ -101,6 +178,8 @@ struct Parser<'a> {
     pos: usize,
     depth: usize,
     scratch: String,
+    limits: DecodeLimits,
+    limited: bool,
     builder: DocBuilder<'a>,
 }
 
@@ -108,6 +187,27 @@ impl<'a> Parser<'a> {
     #[inline]
     fn err(&self, code: ErrorCode) -> Error {
         Error::new(code, self.pos as u32)
+    }
+
+    #[inline]
+    fn check_limits(&self) -> Result<()> {
+        if !self.limited {
+            return Ok(());
+        }
+        let nodes = self.builder.nodes.len();
+        let keys = self.builder.keys.len();
+        if nodes > self.limits.max_nodes || keys > self.limits.max_keys {
+            return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
+        }
+        let logical = nodes
+            .saturating_mul(core::mem::size_of::<crate::node::Node>())
+            .saturating_add(keys.saturating_mul(8))
+            .saturating_add(self.builder.aux.len())
+            .saturating_add(self.scratch.len());
+        if logical > self.limits.max_alloc_bytes {
+            return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
+        }
+        Ok(())
     }
 
     #[inline]
@@ -121,6 +221,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_value(&mut self) -> Result<()> {
+        self.check_limits()?;
         let b = match self.bytes.get(self.pos) {
             Some(&b) => b,
             None => return Err(self.err(ErrorCode::InvalidSyntax)),
@@ -130,9 +231,16 @@ impl<'a> Parser<'a> {
             b'[' => self.parse_array(),
             b'"' => {
                 let s = self.parse_string()?;
+                if self.limited && self.scratch.len() > self.limits.max_alloc_bytes {
+                    return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
+                }
                 match s {
                     JsonStr::Borrowed(s) => self.builder.str_borrowed(s.as_bytes()),
-                    JsonStr::Escaped => self.builder.str(self.scratch.as_str()),
+                    JsonStr::Escaped => {
+                        let res = self.builder.str(self.scratch.as_str());
+                        self.scratch.clear();
+                        res
+                    }
                 }
             }
             b't' => {
@@ -186,9 +294,16 @@ impl<'a> Parser<'a> {
                 return Err(self.err(ErrorCode::InvalidSyntax));
             }
             let key = self.parse_string()?;
+            if self.limited && self.scratch.len() > self.limits.max_alloc_bytes {
+                return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
+            }
             match key {
                 JsonStr::Borrowed(k) => self.builder.key_borrowed(k.as_bytes())?,
-                JsonStr::Escaped => self.builder.key(self.scratch.as_bytes())?,
+                JsonStr::Escaped => {
+                    let res = self.builder.key(self.scratch.as_bytes());
+                    self.scratch.clear();
+                    res?
+                }
             }
             self.skip_ws();
             if self.bytes.get(self.pos) != Some(&b':') {

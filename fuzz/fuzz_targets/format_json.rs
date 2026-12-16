@@ -14,6 +14,9 @@ fuzz_target!(|data: &[u8]| {
         let back = Doc::from_json_slice(&encoded).expect("encoded JSON must parse");
         assert!(back == doc);
         assert_eq!(back.to_json_vec().unwrap(), encoded);
+        let mut sink = Vec::new();
+        doc.write_json(&mut sink).unwrap();
+        assert_eq!(sink, encoded);
     }
     if let Ok(text) = core::str::from_utf8(data) {
         if let Ok(doc) = Doc::from_json(text) {

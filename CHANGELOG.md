@@ -7,7 +7,7 @@ All notable changes to `fh_data` are documented here.
 ### Added
 
 - cargo-fuzz targets `format_json`, `format_toml`, `format_msgpack` with seed
-  corpora; nightly workflow builds and runs all four fuzz targets and runs the
+  corpora; nightly workflow builds and runs all six fuzz targets and runs the
   cross-format `format_matrix` test under Miri.
 - `tests/format_matrix.rs`: cross-format roundtrips (JSON/TOML/MessagePack),
   duplicate-key/depth/representability error consistency, scalar-root mapping,
@@ -29,6 +29,29 @@ All notable changes to `fh_data` are documented here.
   scalar-step fast path; core small-array random access improved from 1.825 ns
   to **1.604 ns** (~12%), EiData ratio 0.906× → **1.042×** (3-run median:
   fh 1.631 ns vs EiData 1.608 ns).
+
+### Added (continued)
+
+- External format resource limits: `Doc::from_json_with_limits`,
+  `from_json_slice_with_limits`, `from_json_owned_with_limits`,
+  `from_msgpack_with_limits`, `from_msgpack_owned_with_limits`,
+  `from_toml_with_limits` reusing `DecodeLimits` (node/key/logical-byte
+  budgets, `LimitExceeded`).
+- Conformance tests (`tests/conformance_{json,toml,msgpack}.rs`), deterministic
+  property/differential tests (`tests/property_roundtrip.rs`), allocation and
+  writer error-path tests (`tests/format_alloc.rs`), TOML scanner tests
+  (`tests/toml_scanner.rs`), error metadata tests (`tests/error_metadata.rs`),
+  API contract/concurrency tests (`tests/contract.rs`), encoder boundary golden
+  tests (`tests/encoder_boundaries.rs`), format limit tests
+  (`tests/format_limits.rs`).
+- Fuzz targets `fhbin_encode`, `docmut_edit`, format writer coverage, extra
+  seeds; nightly workflow builds/runs all six targets and runs `format_matrix`
+  under Miri.
+- CI: cross-platform test job (Linux/macOS/Windows), coverage job with lcov
+  artifact, fuzz build check, doc-test step; YAML step-name quoting fixes.
+- Format benchmark regression gate: `bench/results/formats_baseline.json`
+  checksum/throughput/allocation checks in `bench/check_regression.py`.
+- Doctests and compile-fail contract examples for core and format APIs.
 
 ## 0.2.0 — 2026-12-16
 

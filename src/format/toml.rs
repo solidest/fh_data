@@ -2,6 +2,7 @@ use super::{check_input_len, check_output_len, validate_unique, StackFmt};
 use crate::builder::DocBuilder;
 use crate::doc::{Doc, NodeView};
 use crate::error::{Error, ErrorCode, Result};
+use crate::fhbin::DecodeLimits;
 use crate::node::ValueTag;
 use crate::num::write_f64;
 use core::fmt::Write as _;
@@ -9,7 +10,32 @@ use core::fmt::Write as _;
 impl Doc<'static> {
     /// Parses TOML text into an owned document. The root is always an
     /// `Object` table; an empty document yields an empty `Object`.
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let doc = Doc::from_toml("a = 1\n[t]\nb = \"x\"\n").unwrap();
+    /// assert_eq!(doc.get_path("a").unwrap().as_i64(), Some(1));
+    /// assert_eq!(doc.get_path("t.b").unwrap().as_str().unwrap(), "x");
+    /// ```
     pub fn from_toml(src: &str) -> Result<Doc<'static>> {
+        Self::from_toml_with_limits(src, DecodeLimits::unlimited())
+    }
+
+    /// Parses TOML text with explicit node/key/allocation limits.
+    ///
+    /// ```
+    /// use fh_data::{DecodeLimits, Doc, ErrorCode};
+    ///
+    /// let limits = DecodeLimits { max_nodes: 2, max_keys: 8, max_alloc_bytes: 4096 };
+    /// assert_eq!(
+    ///     Doc::from_toml_with_limits("a = 1\nb = 2\n", limits)
+    ///         .unwrap_err()
+    ///         .code(),
+    ///     ErrorCode::LimitExceeded
+    /// );
+    /// ```
+    pub fn from_toml_with_limits(src: &str, limits: DecodeLimits) -> Result<Doc<'static>> {
         check_input_len(src.len())?;
         let max_depth = check_toml_depth(src)?;
         if max_depth > DEEP_PARSE_THRESHOLD {
@@ -19,14 +45,14 @@ impl Doc<'static> {
             std::thread::scope(|scope| {
                 let handle = std::thread::Builder::new()
                     .stack_size(16 * 1024 * 1024)
-                    .spawn_scoped(scope, || parse_toml_owned(src))
+                    .spawn_scoped(scope, move || parse_toml_owned(src, limits))
                     .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?;
                 handle
                     .join()
                     .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?
             })
         } else {
-            parse_toml_owned(src)
+            parse_toml_owned(src, limits)
         }
     }
 }
@@ -34,13 +60,38 @@ impl Doc<'static> {
 /// Nesting depth above which TOML parsing runs on a dedicated large stack.
 const DEEP_PARSE_THRESHOLD: usize = 16;
 
-fn parse_toml_owned(src: &str) -> Result<Doc<'static>> {
+fn parse_toml_owned(src: &str, limits: DecodeLimits) -> Result<Doc<'static>> {
     let value: toml::Value = toml::from_str(src).map_err(map_toml_error)?;
     let mut builder = DocBuilder::new();
-    convert_toml_value(&value, &mut builder, 0)?;
+    convert_toml_value(&value, &mut builder, 0, limits, !limits.is_unlimited())?;
+    check_toml_limits(&builder, limits, false)?;
     let doc = builder.finish()?;
     validate_unique(&doc)?;
     Ok(doc)
+}
+
+#[inline]
+fn check_toml_limits(
+    builder: &DocBuilder<'static>,
+    limits: DecodeLimits,
+    limited: bool,
+) -> Result<()> {
+    if !limited {
+        return Ok(());
+    }
+    let nodes = builder.nodes.len();
+    let keys = builder.keys.len();
+    if nodes > limits.max_nodes || keys > limits.max_keys {
+        return Err(Error::simple(ErrorCode::LimitExceeded));
+    }
+    let logical = nodes
+        .saturating_mul(core::mem::size_of::<crate::node::Node>())
+        .saturating_add(keys.saturating_mul(8))
+        .saturating_add(builder.aux.len());
+    if logical > limits.max_alloc_bytes {
+        return Err(Error::simple(ErrorCode::LimitExceeded));
+    }
+    Ok(())
 }
 
 impl Doc<'_> {
@@ -49,6 +100,13 @@ impl Doc<'_> {
     /// Objects inside arrays are emitted with TOML array-of-tables syntax.
     /// Datetime values parsed from TOML are ordinary `Text` and are written
     /// back as quoted strings (the mapping is not reversible).
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let doc = Doc::from_toml("a = 1\n").unwrap();
+    /// assert_eq!(doc.to_toml_string().unwrap(), "a = 1\n");
+    /// ```
     pub fn to_toml_string(&self) -> Result<String> {
         validate_unique(self)?;
         let root = self.root();
@@ -374,38 +432,44 @@ fn convert_toml_value(
     value: &toml::Value,
     builder: &mut DocBuilder<'static>,
     depth: usize,
+    limits: DecodeLimits,
+    limited: bool,
 ) -> Result<()> {
     match value {
-        toml::Value::String(s) => builder.str(s),
-        toml::Value::Integer(v) => builder.int(*v),
-        toml::Value::Float(v) => builder.dec(*v),
-        toml::Value::Boolean(v) => builder.bool(*v),
+        toml::Value::String(s) => builder.str(s)?,
+        toml::Value::Integer(v) => builder.int(*v)?,
+        toml::Value::Float(v) => builder.dec(*v)?,
+        toml::Value::Boolean(v) => builder.bool(*v)?,
         toml::Value::Datetime(dt) => {
             let text = dt.to_string();
-            builder.str(&text)
+            builder.str(&text)?;
         }
         toml::Value::Array(arr) => {
             if depth >= 128 {
                 return Err(Error::simple(ErrorCode::DepthLimit));
             }
             builder.begin_array()?;
+            check_toml_limits(builder, limits, limited)?;
             for item in arr {
-                convert_toml_value(item, builder, depth + 1)?;
+                convert_toml_value(item, builder, depth + 1, limits, limited)?;
             }
-            builder.end_array()
+            builder.end_array()?;
         }
         toml::Value::Table(table) => {
             if depth >= 128 {
                 return Err(Error::simple(ErrorCode::DepthLimit));
             }
             builder.begin_object()?;
+            check_toml_limits(builder, limits, limited)?;
             for (key, child) in table.iter() {
                 builder.key(key.as_bytes())?;
-                convert_toml_value(child, builder, depth + 1)?;
+                check_toml_limits(builder, limits, limited)?;
+                convert_toml_value(child, builder, depth + 1, limits, limited)?;
             }
-            builder.end_object()
+            builder.end_object()?;
         }
     }
+    check_toml_limits(builder, limits, limited)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

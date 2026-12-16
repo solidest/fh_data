@@ -1,6 +1,6 @@
 # 基准说明
 
-人类可读的核心汇总报告见 [`docs/BENCHMARK_REPORT.md`](../docs/BENCHMARK_REPORT.md)（含 MessagePack 对照与 EiData 对标）。当前被测版本为 **fh_data 0.2.0**（FhBin version 2 + 默认 `formats` 接口）；`bench/results/eidata_compare_baseline.json` 保留 v0.1.0（FhBin v1）升级前对标基线用于对比。格式适配（JSON / TOML / MessagePack）使用独立的固定语料基准与报告 [`docs/FORMAT_BENCHMARK_REPORT.md`](../docs/FORMAT_BENCHMARK_REPORT.md)，结果写入 `bench/results/formats_latest.json`，与核心 FhBin 指标隔离。
+人类可读的核心汇总报告见 [`docs/BENCHMARK_REPORT.md`](../docs/BENCHMARK_REPORT.md)（含 MessagePack 对照与 EiData 对标）。当前被测版本为 **fh_data 0.2.0**（FhBin version 2 + 默认 `formats` 接口）；`bench/results/eidata_compare_baseline.json` 保留 v0.1.0（FhBin v1）升级前对标基线用于对比。格式适配（JSON / TOML / MessagePack）使用独立的固定语料基准与报告 [`docs/FORMAT_BENCHMARK_REPORT.md`](../docs/FORMAT_BENCHMARK_REPORT.md)，结果写入 `bench/results/formats_latest.json`（基线快照 `bench/results/formats_baseline.json`，`check_regression.py` 校验固定语料校验和、吞吐与分配次数门禁），与核心 FhBin 指标隔离。
 
 基准采用固定语料、单线程、`--release` / bench 构建配置（`opt-level=3`、`lto="thin"`、`codegen-units=1`），每个指标运行 7 次测量并取中位数；每次运行先做 CPU 频率预热。完整环境信息、依赖版本、各语料完整结果与达标判定写入 `bench/results/latest.json`，初始基线快照保存在 `bench/results/baseline.json`。EiData 对标推荐使用多次完整运行的中位数：
 

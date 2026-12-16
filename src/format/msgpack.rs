@@ -2,19 +2,60 @@ use super::{check_input_len, check_output_len, io_write_error, primary_len, vali
 use crate::builder::DocBuilder;
 use crate::doc::{Doc, NodeView, Store};
 use crate::error::{Error, ErrorCode, Result};
+use crate::fhbin::DecodeLimits;
 use crate::node::ValueTag;
 
 impl<'a> Doc<'a> {
     /// Decodes a standard MessagePack value, borrowing str/bin payloads and
     /// map keys directly from `buf`.
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let doc = Doc::from_msgpack(&[0x81, 0xa1, b'a', 0x07]).unwrap();
+    /// assert_eq!(doc.get_path("a").unwrap().as_i64(), Some(7));
+    /// ```
     pub fn from_msgpack(buf: &'a [u8]) -> Result<Doc<'a>> {
-        parse_msgpack_doc(buf)
+        parse_msgpack_doc(buf, DecodeLimits::unlimited())
+    }
+
+    /// Decodes a MessagePack value with explicit node/key/allocation limits.
+    ///
+    /// ```
+    /// use fh_data::{DecodeLimits, Doc, ErrorCode};
+    ///
+    /// let limits = DecodeLimits { max_nodes: 2, max_keys: 8, max_alloc_bytes: 4096 };
+    /// assert_eq!(
+    ///     Doc::from_msgpack_with_limits(&[0x93, 1, 2, 3], limits)
+    ///         .unwrap_err()
+    ///         .code(),
+    ///     ErrorCode::LimitExceeded
+    /// );
+    /// ```
+    pub fn from_msgpack_with_limits(buf: &'a [u8], limits: DecodeLimits) -> Result<Doc<'a>> {
+        parse_msgpack_doc(buf, limits)
     }
 
     /// Decodes an owned MessagePack buffer, moving the `Vec` into the
     /// document without copying the input buffer.
+    ///
+    /// ```
+    /// use fh_data::Doc;
+    ///
+    /// let buf = vec![0x81, 0xa1, b'a', 0x07];
+    /// let doc = Doc::from_msgpack_owned(buf).unwrap();
+    /// assert_eq!(doc.get_path("a").unwrap().as_i64(), Some(7));
+    /// ```
     pub fn from_msgpack_owned(buf: Vec<u8>) -> Result<Doc<'static>> {
-        let parsed = parse_msgpack_doc(buf.as_slice())?;
+        Self::from_msgpack_owned_with_limits(buf, DecodeLimits::unlimited())
+    }
+
+    /// Decodes an owned MessagePack buffer with explicit node/key/allocation limits.
+    pub fn from_msgpack_owned_with_limits(
+        buf: Vec<u8>,
+        limits: DecodeLimits,
+    ) -> Result<Doc<'static>> {
+        let parsed = parse_msgpack_doc(buf.as_slice(), limits)?;
         let Doc { store } = parsed;
         let Store {
             nodes, keys, aux, ..
@@ -32,6 +73,15 @@ impl<'a> Doc<'a> {
 
     /// Encodes the document into a newly allocated deterministic MessagePack
     /// buffer, preserving object member order.
+    ///
+    /// ```
+    /// use fh_data::{DocBuilder, Doc};
+    ///
+    /// let mut b = DocBuilder::new();
+    /// b.int(1).unwrap();
+    /// let doc = b.finish().unwrap();
+    /// assert_eq!(doc.to_msgpack_vec().unwrap(), [0x01]);
+    /// ```
     pub fn to_msgpack_vec(&self) -> Result<Vec<u8>> {
         validate_msgpack_doc(self)?;
         let cap = primary_len(self)
@@ -49,6 +99,17 @@ impl<'a> Doc<'a> {
     ///
     /// The document is validated before any output is written. I/O failures
     /// map to `ErrorCode::InvalidOperation`.
+    ///
+    /// ```
+    /// use fh_data::DocBuilder;
+    ///
+    /// let mut b = DocBuilder::new();
+    /// b.int(1).unwrap();
+    /// let doc = b.finish().unwrap();
+    /// let mut out = Vec::new();
+    /// doc.write_msgpack(&mut out).unwrap();
+    /// assert_eq!(out, [0x01]);
+    /// ```
     pub fn write_msgpack(&self, out: &mut impl std::io::Write) -> Result<()> {
         validate_msgpack_doc(self)?;
         let mut sink = IoSink { out, written: 0 };
@@ -56,14 +117,17 @@ impl<'a> Doc<'a> {
     }
 }
 
-fn parse_msgpack_doc(buf: &[u8]) -> Result<Doc<'_>> {
+fn parse_msgpack_doc(buf: &[u8], limits: DecodeLimits) -> Result<Doc<'_>> {
     check_input_len(buf.len())?;
     let mut p = Parser {
         buf,
         pos: 0,
+        limits,
+        limited: !limits.is_unlimited(),
         builder: DocBuilder::with_source(buf),
     };
     p.parse_value(0)?;
+    p.check_limits()?;
     if p.pos != p.buf.len() {
         return Err(Error::new(ErrorCode::InvalidStructure, p.pos as u32));
     }
@@ -75,6 +139,8 @@ fn parse_msgpack_doc(buf: &[u8]) -> Result<Doc<'_>> {
 struct Parser<'a> {
     buf: &'a [u8],
     pos: usize,
+    limits: DecodeLimits,
+    limited: bool,
     builder: DocBuilder<'a>,
 }
 
@@ -82,6 +148,26 @@ impl<'a> Parser<'a> {
     #[inline]
     fn err(&self, code: ErrorCode) -> Error {
         Error::new(code, self.pos as u32)
+    }
+
+    #[inline]
+    fn check_limits(&self) -> Result<()> {
+        if !self.limited {
+            return Ok(());
+        }
+        let nodes = self.builder.nodes.len();
+        let keys = self.builder.keys.len();
+        if nodes > self.limits.max_nodes || keys > self.limits.max_keys {
+            return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
+        }
+        let logical = nodes
+            .saturating_mul(core::mem::size_of::<crate::node::Node>())
+            .saturating_add(keys.saturating_mul(8))
+            .saturating_add(self.builder.aux.len());
+        if logical > self.limits.max_alloc_bytes {
+            return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
+        }
+        Ok(())
     }
 
     #[inline]
@@ -127,6 +213,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_value(&mut self, depth: usize) -> Result<()> {
+        self.check_limits()?;
         let tag_pos = self.pos;
         let tag = self.read_u8()?;
         match tag {

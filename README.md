@@ -94,6 +94,8 @@ back.write_msgpack(&mut mp_sink)?;
 # Ok::<(), fh_data::Error>(())
 ```
 
+资源限制：JSON / MessagePack / TOML 提供可选的 `from_*_with_limits(..., DecodeLimits)` 接口（`from_json_with_limits`、`from_json_slice_with_limits`、`from_json_owned_with_limits`、`from_msgpack_with_limits`、`from_msgpack_owned_with_limits`、`from_toml_with_limits`），超限返回 `LimitExceeded`；默认接口不受限且保持原有行为。
+
 格式映射与限制摘要：
 
 - 所有格式均拒绝对象重复键（`DuplicateKey`），深度 ≤ 128，单文档 ≤ 4 GiB；错误轻量无堆分配（新增 `UnsupportedType`、`UnsupportedValue`、`InvalidKeyType`、`ValueOutOfRange`、`InvalidSyntax`，详见 [docs/ERROR_CODES.md](docs/ERROR_CODES.md)）。
@@ -163,7 +165,7 @@ python3 bench/check_regression.py            # 基准回归门禁（--skip-eidat
 
 CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建、文档构建、Rust 1.85 MSRV（库目标）检查、feature 矩阵测试与已提交制品门禁；`.github/workflows/bench.yml` 在自托管 benchmark runner 上运行真实基准门禁；`.github/workflows/nightly.yml` 运行 Miri（核心测试 + `format_matrix` 跨格式一致性测试）与 `cargo-fuzz`（`fuzz/` 含 `fhbin_decode` 与 `format_json`/`format_toml`/`format_msgpack` 目标及种子语料）。
 
-测试覆盖 AC-01～AC-12（核心库与格式支持 API）：FhBin 往返与确定性、畸形/截断/位翻转输入、零拷贝与分配预算、访问/路径/索引、编辑原子性与不变量、构造器/借出式写入/缓冲复用、比较/哈希/数值边界、深层与大规模、serde 往返、UTF-8 惰性语义。
+测试覆盖 AC-01～AC-12（核心库与格式支持 API）：FhBin 往返与确定性、畸形/截断/位翻转输入、零拷贝与分配预算、访问/路径/索引、编辑原子性与不变量、构造器/借出式写入/缓冲复用、比较/哈希/数值边界、深层与大规模、serde 往返、UTF-8 惰性语义；另含 JSON/TOML/MessagePack conformance 用例、随机文档属性/差分测试、格式分配与 writer 失败路径、TOML 词法深度扫描、错误位置/Display 契约、资源限制、doctests/compile-fail 契约与并发读测试。
 
 ## 文档
 

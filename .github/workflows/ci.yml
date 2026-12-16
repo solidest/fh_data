@@ -19,17 +19,21 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Build examples
         run: cargo build --examples
+      - name: Build fuzz targets
+        run: cargo check --manifest-path fuzz/Cargo.toml --bins
       - name: Docs build
         run: cargo doc --no-deps --all-features
+      - name: Doc tests
+        run: cargo test --doc --all-features
       - name: Core dependency tree check (default-features = false)
         run: |
           tree="$(cargo tree --no-default-features --edges normal --prefix none)"
           echo "$tree"
           lines="$(printf '%s\n' "$tree" | sed '/^$/d' | wc -l | tr -d ' ')"
           test "$lines" -eq 1
-      - name: Tests (default: formats + serde)
+      - name: "Tests (default: formats + serde)"
         run: cargo test --no-fail-fast
-      - name: Tests (no default features: core zero third-party deps)
+      - name: "Tests (no default features: core zero third-party deps)"
         run: cargo test --no-default-features --no-fail-fast
       - name: Tests (serde only)
         run: cargo test --no-default-features --features serde --no-fail-fast
@@ -61,6 +65,44 @@ jobs:
       - name: MSRV check (no default features, core library)
         run: cargo check --no-default-features --lib
 
+  cross-platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Core tests
+        run: cargo test --no-default-features --no-fail-fast
+      - name: Full tests
+        run: cargo test --no-fail-fast
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: "--all-features"
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Coverage (all features)
+        run: cargo llvm-cov --all-features --workspace --summary-only --lcov --output-path lcov.info
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info
+
   bench-gate:
     # The full EiData comparison requires an external checkout
     # (bench/eidata_compare/Cargo.toml path dependency), which is not present
@@ -74,7 +116,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
-      - name: Benchmark artifact gate (EiData skipped: external checkout unavailable)
+      - name: "Benchmark artifact gate (EiData skipped: external checkout unavailable)"
         run: |
           echo "SKIP EiData comparison: external EiData repository is not available in hosted CI."
           python3 bench/check_regression.py --skip-eidata

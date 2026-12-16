@@ -1,5 +1,65 @@
 //! `fh_data` — a high-performance flat-DOM document tree library with the
 //! custom compact binary format **FhBin**.
+//!
+//! # Examples
+//!
+//! ```
+//! use fh_data::{decode, DocBuilder};
+//!
+//! let mut b = DocBuilder::new();
+//! b.begin_object().unwrap();
+//! b.key(b"name").unwrap();
+//! b.str("sensor-1").unwrap();
+//! b.key(b"values").unwrap();
+//! b.begin_array().unwrap();
+//! b.int(1).unwrap();
+//! b.dec(2.5).unwrap();
+//! b.end_array().unwrap();
+//! b.end_object().unwrap();
+//! let doc = b.finish().unwrap();
+//!
+//! let bytes = doc.encode_fhbin().unwrap();
+//! let decoded = decode(&bytes).unwrap();
+//! assert_eq!(decoded.get_path("values[1]").unwrap().as_f64(), Some(2.5));
+//! ```
+//!
+//! `Doc` borrows its input buffer when decoded or parsed without copying:
+//!
+//! ```compile_fail
+//! use fh_data::decode;
+//!
+//! fn main() {
+//!     let doc;
+//!     {
+//!         let bytes = Vec::<u8>::new();
+//!         doc = decode(&bytes);
+//!     }
+//!     let _ = doc;
+//! }
+//! ```
+//!
+//! `Doc` is intentionally not `Clone` (use [`Doc::to_owned`] or `Arc<Doc>`):
+//!
+//! ```compile_fail
+//! use fh_data::decode;
+//!
+//! fn main() {
+//!     let bytes = Vec::<u8>::new();
+//!     if let Ok(doc) = decode(&bytes) {
+//!         let _copy = doc.clone();
+//!     }
+//! }
+//! ```
+//!
+//! [`DocMut`] is `Send` but not `Sync`:
+//!
+//! ```compile_fail
+//! fn assert_sync<T: Sync>() {}
+//!
+//! fn main() {
+//!     assert_sync::<fh_data::DocMut>();
+//! }
+//! ```
 
 #[cfg(target_endian = "big")]
 compile_error!("fh_data requires a little-endian target");

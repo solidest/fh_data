@@ -34,3 +34,5 @@ jobs:
           cargo +nightly fuzz run format_json -- -max_total_time=30 -rss_limit_mb=2048
           cargo +nightly fuzz run format_toml -- -max_total_time=30 -rss_limit_mb=2048
           cargo +nightly fuzz run format_msgpack -- -max_total_time=30 -rss_limit_mb=2048
+          cargo +nightly fuzz run fhbin_encode -- -max_total_time=30 -rss_limit_mb=2048
+          cargo +nightly fuzz run docmut_edit -- -max_total_time=30 -rss_limit_mb=2048

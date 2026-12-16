@@ -11,6 +11,10 @@ Checks:
    positives from machine-wide frequency/load drift and EiData measurement
    noise. If the EiData comparison artifacts are absent (or `--skip-eidata`
    is passed), this step is skipped explicitly with a recorded reason.
+4. Format adapter benchmark artifacts (bench/results/formats_latest.json) are
+   checked against bench/results/formats_baseline.json: fixed-corpus checksums
+   must match, parse/generate throughput must not regress beyond 30%, and
+   allocation counts must stay within baseline + 2.
 
 Exit status is non-zero if any check fails.
 """
@@ -24,7 +28,13 @@ ROOT = Path(__file__).resolve().parent.parent
 LATEST = ROOT / "bench/results/latest.json"
 EIDATA_CURRENT = ROOT / "bench/results/eidata_compare.json"
 EIDATA_BASELINE = ROOT / "bench/results/eidata_compare_baseline.json"
+FORMATS_CURRENT = ROOT / "bench/results/formats_latest.json"
+FORMATS_BASELINE = ROOT / "bench/results/formats_baseline.json"
 TOLERANCE = 0.08
+FORMAT_MIN_THROUGHPUT_FRACTION = 0.70
+FORMAT_ALLOC_SLACK = 2
+FORMAT_REQUIRED_CORPORA = ["small_doc", "config", "array_dense", "object_dense", "string_dense"]
+FORMAT_REQUIRED_FORMATS = ["json", "toml", "msgpack"]
 
 
 def load(path: Path):
@@ -145,6 +155,74 @@ def report_allocations(current: dict, baseline: dict) -> None:
         )
 
 
+
+def check_formats(current: dict, baseline: dict, failures: list[str]) -> None:
+    cur_formats = current.get("formats", {})
+    base_formats = baseline.get("formats", {})
+    for fmt in FORMAT_REQUIRED_FORMATS:
+        cur_sec = cur_formats.get(fmt)
+        base_sec = base_formats.get(fmt)
+        if not isinstance(cur_sec, dict):
+            failures.append(f"format gate: missing format section {fmt!r} in formats_latest.json")
+            continue
+        if not isinstance(base_sec, dict):
+            failures.append(f"format gate: missing format section {fmt!r} in formats_baseline.json")
+            continue
+        for corpus in FORMAT_REQUIRED_CORPORA:
+            if corpus not in cur_sec:
+                failures.append(f"format gate: missing {fmt}/{corpus} in formats_latest.json")
+                continue
+            if corpus not in base_sec:
+                failures.append(f"format gate: missing {fmt}/{corpus} in formats_baseline.json")
+                continue
+            c = cur_sec[corpus]
+            b = base_sec[corpus]
+            if c.get("input_bytes") != b.get("input_bytes") or c.get("input_fnv1a64") != b.get("input_fnv1a64"):
+                failures.append(
+                    f"format gate: fixed corpus drift for {fmt}/{corpus}: "
+                    f"{b.get('input_bytes')}B/{b.get('input_fnv1a64')} -> "
+                    f"{c.get('input_bytes')}B/{c.get('input_fnv1a64')}"
+                )
+            for phase in ("parse", "generate"):
+                cp = c.get(phase, {})
+                bp = b.get(phase, {})
+                ct = cp.get("throughput_gb_s")
+                bt = bp.get("throughput_gb_s")
+                if isinstance(ct, (int, float)) and isinstance(bt, (int, float)) and bt > 0:
+                    if ct < bt * FORMAT_MIN_THROUGHPUT_FRACTION:
+                        failures.append(
+                            f"format gate: {fmt}/{corpus}/{phase} throughput regressed "
+                            f"{bt:.3f} -> {ct:.3f} GB/s "
+                            f"(limit {bt * FORMAT_MIN_THROUGHPUT_FRACTION:.3f})"
+                        )
+                ca = cp.get("allocations")
+                ba = bp.get("allocations")
+                if isinstance(ca, (int, float)) and isinstance(ba, (int, float)):
+                    if ca > ba + FORMAT_ALLOC_SLACK:
+                        failures.append(
+                            f"format gate: {fmt}/{corpus}/{phase} allocations regressed "
+                            f"{ba} -> {ca} (slack {FORMAT_ALLOC_SLACK})"
+                        )
+
+
+def print_format_summary(current: dict, baseline: dict) -> None:
+    print("Format benchmark summary (baseline -> current throughput GB/s):")
+    for fmt in FORMAT_REQUIRED_FORMATS:
+        cs = current.get("formats", {}).get(fmt, {})
+        bs = baseline.get("formats", {}).get(fmt, {})
+        for corpus in FORMAT_REQUIRED_CORPORA:
+            c = cs.get(corpus, {})
+            b = bs.get(corpus, {})
+            try:
+                print(
+                    f"  {fmt:7s} {corpus:12s} parse {b['parse']['throughput_gb_s']:.3f} -> "
+                    f"{c['parse']['throughput_gb_s']:.3f}, generate "
+                    f"{b['generate']['throughput_gb_s']:.3f} -> "
+                    f"{c['generate']['throughput_gb_s']:.3f}"
+                )
+            except (KeyError, TypeError):
+                pass
+
 def main() -> int:
     skip_eidata = "--skip-eidata" in sys.argv[1:]
     if not LATEST.exists():
@@ -166,6 +244,19 @@ def main() -> int:
         baseline = load(EIDATA_BASELINE)
         compare_eidata(current, baseline, failures)
         report_allocations(current, baseline)
+    if "--skip-formats" in sys.argv[1:]:
+        print("SKIP format benchmark gate: --skip-formats requested.")
+    elif not FORMATS_BASELINE.exists():
+        print(f"SKIP format benchmark gate: missing {FORMATS_BASELINE}.")
+    elif not FORMATS_CURRENT.exists():
+        failures.append(
+            f"format gate: missing {FORMATS_CURRENT}; run `cargo bench --bench formats_bench` first."
+        )
+    else:
+        fcur = load(FORMATS_CURRENT)
+        fbase = load(FORMATS_BASELINE)
+        check_formats(fcur, fbase, failures)
+        print_format_summary(fcur, fbase)
     if failures:
         print("REGRESSION CHECK FAILED:")
         for f in failures:
