@@ -1,0 +1,621 @@
+{
+  "access": {
+    "container_child_iteration_100k": {
+      "children": 100000,
+      "eidata_melems_per_s": 2015.629,
+      "eidata_ns": 49612.315,
+      "fh_data_ns": 49722.356,
+      "fh_melems_per_s": 2011.168,
+      "speed_ratio_fh_over_eidata": 0.998
+    },
+    "key_lookup_8_members": {
+      "eidata_ns": 8.996,
+      "fh_data_ns": 8.388,
+      "speed_ratio_fh_over_eidata": 1.072
+    },
+    "pointer_lookup_nested": {
+      "eidata_ns": 98.394,
+      "fh_data_ns": 14.243,
+      "path": "/a/b/0/c",
+      "speed_ratio_fh_over_eidata": 6.908
+    },
+    "scalar_get": {
+      "eidata_ns": 0.453,
+      "fh_data_ns": 0.461,
+      "speed_ratio_fh_over_eidata": 0.983
+    },
+    "small_array_random_access_i_le_8": {
+      "eidata_ns": 1.442,
+      "fh_data_ns": 1.954,
+      "speed_ratio_fh_over_eidata": 0.738
+    },
+    "tree_visitor_traversal": {
+      "eidata_mnodes_per_s": 859.94,
+      "eidata_ns": 9304.134,
+      "fh_data_ns": 10279.762,
+      "fh_flat_iter_nodes_mnodes_per_s": 8140.75,
+      "fh_flat_iter_nodes_ns": 982.833,
+      "fh_mnodes_per_s": 778.325,
+      "nodes": 8001,
+      "speed_ratio_fh_over_eidata": 0.905
+    },
+    "wide_object_indexed_lookup_1024": {
+      "eidata_ns": 9.754,
+      "fh_data_ns": 8.126,
+      "speed_ratio_fh_over_eidata": 1.2
+    }
+  },
+  "binary_corpora": {
+    "config_1m.json": {
+      "eidata": {
+        "decode_alloc_bytes": 2340496,
+        "decode_allocs": 4,
+        "decode_gbps_payload": 1.33,
+        "decode_mbps_json": 2316.835,
+        "decode_mnodes_per_s": 224.127,
+        "decode_ns": 435025.0,
+        "encode_alloc_bytes": 2581441,
+        "encode_allocs": 8,
+        "encode_gbps_payload": 1.251,
+        "encode_mbps_json": 2179.104,
+        "encode_ns": 462520.8,
+        "payload_bytes": 578456.0,
+        "payload_ratio_vs_json": 0.574,
+        "roundtrip_ok": true
+      },
+      "fh_data": {
+        "decode_alloc_bytes": 2235368,
+        "decode_allocs": 3,
+        "decode_gbps_payload": 1.435,
+        "decode_mbps_json": 2556.97,
+        "decode_mnodes_per_s": 247.358,
+        "decode_ns": 394170.083,
+        "encode_alloc_bytes": 1560880,
+        "encode_allocs": 8,
+        "encode_gbps_payload": 1.464,
+        "encode_mbps_json": 2608.978,
+        "encode_ns": 386312.5,
+        "payload_bytes": 565449.0,
+        "payload_ratio_vs_json": 0.561,
+        "roundtrip_ok": true
+      },
+      "json_bytes": 1007881.0,
+      "nodes": 97501,
+      "ratios": {
+        "decode_speed_ratio_fh_over_eidata": 1.104,
+        "encode_speed_ratio_fh_over_eidata": 1.197,
+        "payload_decode_ratio_fh_over_eidata": 1.079,
+        "payload_encode_ratio_fh_over_eidata": 1.17,
+        "payload_size_fh_over_eidata": 0.978
+      }
+    },
+    "deep_200.json": {
+      "eidata": {
+        "decode_alloc_bytes": 16736,
+        "decode_allocs": 8,
+        "decode_gbps_payload": 0.501,
+        "decode_mbps_json": 940.638,
+        "decode_mnodes_per_s": 157.426,
+        "decode_ns": 1276.792,
+        "encode_alloc_bytes": 8697,
+        "encode_allocs": 9,
+        "encode_gbps_payload": 0.515,
+        "encode_mbps_json": 966.408,
+        "encode_ns": 1242.747,
+        "payload_bytes": 640.0,
+        "payload_ratio_vs_json": 0.533,
+        "roundtrip_ok": true
+      },
+      "fh_data": {
+        "error_code": "DepthLimit",
+        "note": "fh_data depth limit is 128; deep_200 exceeds it",
+        "supported": false
+      },
+      "json_bytes": 1201.0,
+      "nodes": 201
+    },
+    "ints_100k.json": {
+      "eidata": {
+        "decode_alloc_bytes": 2400408,
+        "decode_allocs": 3,
+        "decode_gbps_payload": 1.426,
+        "decode_mbps_json": 2143.524,
+        "decode_mnodes_per_s": 363.997,
+        "decode_ns": 274730.353,
+        "encode_alloc_bytes": 589083,
+        "encode_allocs": 2,
+        "encode_gbps_payload": 2.12,
+        "encode_mbps_json": 3186.703,
+        "encode_ns": 184796.296,
+        "payload_bytes": 391784.0,
+        "payload_ratio_vs_json": 0.665,
+        "roundtrip_ok": true
+      },
+      "fh_data": {
+        "decode_alloc_bytes": 1600016,
+        "decode_allocs": 1,
+        "decode_gbps_payload": 1.745,
+        "decode_mbps_json": 2622.995,
+        "decode_mnodes_per_s": 445.417,
+        "decode_ns": 224510.947,
+        "encode_alloc_bytes": 1600080,
+        "encode_allocs": 1,
+        "encode_gbps_payload": 2.178,
+        "encode_mbps_json": 3273.708,
+        "encode_ns": 179885.0,
+        "payload_bytes": 391772.0,
+        "payload_ratio_vs_json": 0.665,
+        "roundtrip_ok": true
+      },
+      "json_bytes": 588891.0,
+      "nodes": 100001,
+      "ratios": {
+        "decode_speed_ratio_fh_over_eidata": 1.224,
+        "encode_speed_ratio_fh_over_eidata": 1.027,
+        "payload_decode_ratio_fh_over_eidata": 1.224,
+        "payload_encode_ratio_fh_over_eidata": 1.027,
+        "payload_size_fh_over_eidata": 1.0
+      }
+    },
+    "large_64m.json": {
+      "eidata": {
+        "decode_alloc_bytes": 153000496,
+        "decode_allocs": 4,
+        "decode_gbps_payload": 1.355,
+        "decode_mbps_json": 2366.681,
+        "decode_mnodes_per_s": 223.444,
+        "decode_ns": 28530583.0,
+        "encode_alloc_bytes": 168186773,
+        "encode_allocs": 8,
+        "encode_gbps_payload": 1.233,
+        "encode_mbps_json": 2153.988,
+        "encode_ns": 31347792.0,
+        "payload_bytes": 38658576.0,
+        "payload_ratio_vs_json": 0.573,
+        "roundtrip_ok": true
+      },
+      "fh_data": {
+        "decode_alloc_bytes": 144561288,
+        "decode_allocs": 3,
+        "decode_gbps_payload": 1.315,
+        "decode_mbps_json": 2349.02,
+        "decode_mnodes_per_s": 221.777,
+        "decode_ns": 28745084.0,
+        "encode_alloc_bytes": 102000880,
+        "encode_allocs": 8,
+        "encode_gbps_payload": 1.487,
+        "encode_mbps_json": 2655.128,
+        "encode_ns": 25431083.0,
+        "payload_bytes": 37808566.0,
+        "payload_ratio_vs_json": 0.56,
+        "roundtrip_ok": true
+      },
+      "json_bytes": 67522781.0,
+      "nodes": 6375001,
+      "ratios": {
+        "decode_speed_ratio_fh_over_eidata": 0.993,
+        "encode_speed_ratio_fh_over_eidata": 1.233,
+        "payload_decode_ratio_fh_over_eidata": 0.971,
+        "payload_encode_ratio_fh_over_eidata": 1.206,
+        "payload_size_fh_over_eidata": 0.978
+      }
+    },
+    "large_8m.json": {
+      "eidata": {
+        "decode_alloc_bytes": 18720496,
+        "decode_allocs": 4,
+        "decode_gbps_payload": 1.353,
+        "decode_mbps_json": 2341.504,
+        "decode_mnodes_per_s": 223.75,
+        "decode_ns": 3486042.0,
+        "encode_alloc_bytes": 20746189,
+        "encode_allocs": 8,
+        "encode_gbps_payload": 1.217,
+        "encode_mbps_json": 2106.042,
+        "encode_ns": 3875792.0,
+        "payload_bytes": 4715576.0,
+        "payload_ratio_vs_json": 0.578,
+        "roundtrip_ok": true
+      },
+      "fh_data": {
+        "decode_alloc_bytes": 18157064,
+        "decode_allocs": 3,
+        "decode_gbps_payload": 1.302,
+        "decode_mbps_json": 2304.078,
+        "decode_mnodes_per_s": 220.173,
+        "decode_ns": 3542667.0,
+        "encode_alloc_bytes": 12480880,
+        "encode_allocs": 8,
+        "encode_gbps_payload": 1.454,
+        "encode_mbps_json": 2574.067,
+        "encode_ns": 3171083.0,
+        "payload_bytes": 4611566.0,
+        "payload_ratio_vs_json": 0.565,
+        "roundtrip_ok": true
+      },
+      "json_bytes": 8162581.0,
+      "nodes": 780001,
+      "ratios": {
+        "decode_speed_ratio_fh_over_eidata": 0.984,
+        "encode_speed_ratio_fh_over_eidata": 1.222,
+        "payload_decode_ratio_fh_over_eidata": 0.962,
+        "payload_encode_ratio_fh_over_eidata": 1.195,
+        "payload_size_fh_over_eidata": 0.978
+      }
+    },
+    "numbers_1m.json": {
+      "eidata": {
+        "decode_alloc_bytes": 1440408,
+        "decode_allocs": 3,
+        "decode_gbps_payload": 3.437,
+        "decode_mbps_json": 4265.094,
+        "decode_mnodes_per_s": 434.739,
+        "decode_ns": 138016.194,
+        "encode_alloc_bytes": 588844,
+        "encode_allocs": 2,
+        "encode_gbps_payload": 4.277,
+        "encode_mbps_json": 5308.268,
+        "encode_ns": 110893.419,
+        "payload_bytes": 474344.0,
+        "payload_ratio_vs_json": 0.806,
+        "roundtrip_ok": true
+      },
+      "fh_data": {
+        "decode_alloc_bytes": 960016,
+        "decode_allocs": 1,
+        "decode_gbps_payload": 3.812,
+        "decode_mbps_json": 4730.622,
+        "decode_mnodes_per_s": 482.19,
+        "decode_ns": 124434.375,
+        "encode_alloc_bytes": 960080,
+        "encode_allocs": 1,
+        "encode_gbps_payload": 4.327,
+        "encode_mbps_json": 5370.042,
+        "encode_ns": 109617.761,
+        "payload_bytes": 474331.0,
+        "payload_ratio_vs_json": 0.806,
+        "roundtrip_ok": true
+      },
+      "json_bytes": 588652.0,
+      "nodes": 60001,
+      "ratios": {
+        "decode_speed_ratio_fh_over_eidata": 1.109,
+        "encode_speed_ratio_fh_over_eidata": 1.012,
+        "payload_decode_ratio_fh_over_eidata": 1.109,
+        "payload_encode_ratio_fh_over_eidata": 1.012,
+        "payload_size_fh_over_eidata": 1.0
+      }
+    },
+    "small.json": {
+      "eidata": {
+        "decode_alloc_bytes": 744,
+        "decode_allocs": 3,
+        "decode_gbps_payload": 1.021,
+        "decode_mbps_json": 951.089,
+        "decode_mnodes_per_s": 95.747,
+        "decode_ns": 156.663,
+        "encode_alloc_bytes": 341,
+        "encode_allocs": 2,
+        "encode_gbps_payload": 1.303,
+        "encode_mbps_json": 1212.974,
+        "encode_ns": 122.839,
+        "payload_bytes": 160.0,
+        "payload_ratio_vs_json": 1.074,
+        "roundtrip_ok": true
+      },
+      "fh_data": {
+        "decode_alloc_bytes": 328,
+        "decode_allocs": 2,
+        "decode_gbps_payload": 1.139,
+        "decode_mbps_json": 1154.846,
+        "decode_mnodes_per_s": 116.26,
+        "decode_ns": 129.022,
+        "encode_alloc_bytes": 304,
+        "encode_allocs": 1,
+        "encode_gbps_payload": 1.43,
+        "encode_mbps_json": 1449.769,
+        "encode_ns": 102.775,
+        "payload_bytes": 147.0,
+        "payload_ratio_vs_json": 0.987,
+        "roundtrip_ok": true
+      },
+      "json_bytes": 149.0,
+      "nodes": 15,
+      "ratios": {
+        "decode_speed_ratio_fh_over_eidata": 1.214,
+        "encode_speed_ratio_fh_over_eidata": 1.195,
+        "payload_decode_ratio_fh_over_eidata": 1.116,
+        "payload_encode_ratio_fh_over_eidata": 1.098,
+        "payload_size_fh_over_eidata": 0.919
+      }
+    },
+    "strings_1m.json": {
+      "eidata": {
+        "decode_alloc_bytes": 257944,
+        "decode_allocs": 4,
+        "decode_gbps_payload": 5.786,
+        "decode_mbps_json": 6680.635,
+        "decode_mnodes_per_s": 111.875,
+        "decode_ns": 71517.308,
+        "encode_alloc_bytes": 478357,
+        "encode_allocs": 3,
+        "encode_gbps_payload": 7.257,
+        "encode_mbps_json": 8378.407,
+        "encode_ns": 57025.281,
+        "payload_bytes": 413816.0,
+        "payload_ratio_vs_json": 0.866,
+        "roundtrip_ok": true
+      },
+      "fh_data": {
+        "decode_alloc_bytes": 402080,
+        "decode_allocs": 3,
+        "decode_gbps_payload": 6.979,
+        "decode_mbps_json": 8057.581,
+        "decode_mnodes_per_s": 134.934,
+        "decode_ns": 59295.838,
+        "encode_alloc_bytes": 421848,
+        "encode_allocs": 1,
+        "encode_gbps_payload": 8.543,
+        "encode_mbps_json": 9863.782,
+        "encode_ns": 48437.91,
+        "payload_bytes": 413807.0,
+        "payload_ratio_vs_json": 0.866,
+        "roundtrip_ok": true
+      },
+      "json_bytes": 477781.0,
+      "nodes": 8001,
+      "ratios": {
+        "decode_speed_ratio_fh_over_eidata": 1.206,
+        "encode_speed_ratio_fh_over_eidata": 1.177,
+        "payload_decode_ratio_fh_over_eidata": 1.206,
+        "payload_encode_ratio_fh_over_eidata": 1.177,
+        "payload_size_fh_over_eidata": 1.0
+      }
+    },
+    "wide_10k.json": {
+      "eidata": {
+        "decode_alloc_bytes": 305944,
+        "decode_allocs": 4,
+        "decode_gbps_payload": 1.552,
+        "decode_mbps_json": 1989.308,
+        "decode_mnodes_per_s": 117.798,
+        "decode_ns": 84899.377,
+        "encode_alloc_bytes": 169467,
+        "encode_allocs": 3,
+        "encode_gbps_payload": 3.241,
+        "encode_mbps_json": 4153.974,
+        "encode_ns": 40657.69,
+        "payload_bytes": 131784.0,
+        "payload_ratio_vs_json": 0.78,
+        "roundtrip_ok": true
+      },
+      "fh_data": {
+        "decode_alloc_bytes": 371088,
+        "decode_allocs": 3,
+        "decode_gbps_payload": 1.794,
+        "decode_mbps_json": 2300.01,
+        "decode_mnodes_per_s": 136.197,
+        "decode_ns": 73430.544,
+        "encode_alloc_bytes": 160080,
+        "encode_allocs": 1,
+        "encode_gbps_payload": 3.226,
+        "encode_mbps_json": 4134.896,
+        "encode_ns": 40845.287,
+        "payload_bytes": 131771.0,
+        "payload_ratio_vs_json": 0.78,
+        "roundtrip_ok": true
+      },
+      "json_bytes": 168891.0,
+      "nodes": 10001,
+      "ratios": {
+        "decode_speed_ratio_fh_over_eidata": 1.156,
+        "encode_speed_ratio_fh_over_eidata": 0.995,
+        "payload_decode_ratio_fh_over_eidata": 1.156,
+        "payload_encode_ratio_fh_over_eidata": 0.995,
+        "payload_size_fh_over_eidata": 1.0
+      }
+    }
+  },
+  "construction": {
+    "docbuilder_eidata7_shape": {
+      "new_eidata_mobjects_per_s": 15.744,
+      "new_eidata_ns": 63.516,
+      "new_fh_mobjects_per_s": 15.747,
+      "new_fh_ns": 63.505,
+      "new_speed_ratio_fh_over_eidata": 1.0,
+      "shape": "object{id:int, v:dec, name:text, on:bool, level:int, tags:array} = 7 nodes"
+    },
+    "docbuilder_small5": {
+      "new_eidata_alloc_bytes": 512,
+      "new_eidata_allocs": 4,
+      "new_eidata_mobjects_per_s": 17.075,
+      "new_eidata_ns": 58.565,
+      "new_fh_alloc_bytes": 256,
+      "new_fh_allocs": 3,
+      "new_fh_mobjects_per_s": 17.136,
+      "new_fh_ns": 58.355,
+      "new_speed_ratio_fh_over_eidata": 1.004,
+      "reuse_eidata_mobjects_per_s": 22.942,
+      "reuse_eidata_ns": 43.587,
+      "reuse_fh_mobjects_per_s": 36.192,
+      "reuse_fh_ns": 27.631,
+      "reuse_speed_ratio_fh_over_eidata": 1.578
+    },
+    "docmut_eidata7_shape": {
+      "eidata_mobjects_per_s": 14.7,
+      "eidata_ns": 68.029,
+      "fh_mobjects_per_s": 13.65,
+      "fh_ns": 73.259,
+      "shape": "object{id:int, v:dec, name:text, on:bool, level:int, tags:array} = 7 nodes",
+      "speed_ratio_fh_over_eidata": 0.929
+    },
+    "docmut_small5": {
+      "construct_freeze_ns": 58.873,
+      "construct_ns": 57.499,
+      "construct_speed_ratio_fh_over_eidata": 1.068,
+      "eidata_alloc_bytes": 224,
+      "eidata_allocs": 3,
+      "eidata_construct_freeze_ns": 62.194,
+      "eidata_construct_ns": 61.384,
+      "eidata_freeze_mobjects_per_s": 16.079,
+      "eidata_mobjects_per_s": 16.291,
+      "fh_alloc_bytes": 224,
+      "fh_allocs": 3,
+      "fh_freeze_mobjects_per_s": 16.986,
+      "fh_mobjects_per_s": 17.391,
+      "freeze_speed_ratio_fh_over_eidata": 1.056
+    }
+  },
+  "environment": {
+    "arch": "aarch64",
+    "eidata_path": "/Users/solidest/Desktop/FastHIL/fh_data/bench/eidata_compare/../../../../../WorkBuddy/spaces/2026_12_02_09-45-28",
+    "fh_data_version": "0.1.0",
+    "method": "same process, same corpora, 7-sample median, CPU warmup 300ms; alloc probe via counting global allocator",
+    "os": "macos",
+    "profile": "release: opt-level=3, lto=thin, codegen-units=1; single-threaded",
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "json_eidata_only": {
+    "config_1m.json": {
+      "compact_bytes": 1007751.0,
+      "emit_compact_mbps": 773.524,
+      "emit_compact_ns": 1302805.667,
+      "emit_pretty_mbps": 712.471,
+      "emit_pretty_ns": 1414444.333,
+      "fh_data": "not_applicable (JSON is a PRD non-goal)",
+      "json_bytes": 1007881.0,
+      "parse_mbps": 561.728,
+      "parse_ms_per_op": 1.794,
+      "parse_ns": 1794250.0
+    },
+    "deep_200.json": {
+      "compact_bytes": 1201.0,
+      "emit_compact_mbps": 462.877,
+      "emit_compact_ns": 2594.64,
+      "emit_pretty_mbps": 80.402,
+      "emit_pretty_ns": 14937.435,
+      "fh_data": "not_applicable (JSON is a PRD non-goal)",
+      "json_bytes": 1201.0,
+      "parse_mbps": 480.462,
+      "parse_ms_per_op": 0.002,
+      "parse_ns": 2499.677
+    },
+    "ints_100k.json": {
+      "compact_bytes": 588891.0,
+      "emit_compact_mbps": 982.235,
+      "emit_compact_ns": 599541.625,
+      "emit_pretty_mbps": 918.212,
+      "emit_pretty_ns": 641345.143,
+      "fh_data": "not_applicable (JSON is a PRD non-goal)",
+      "json_bytes": 588891.0,
+      "parse_mbps": 491.421,
+      "parse_ms_per_op": 1.198,
+      "parse_ns": 1198343.75
+    },
+    "large_64m.json": {
+      "compact_bytes": 67514281.0,
+      "emit_compact_mbps": 796.734,
+      "emit_compact_ns": 84738750.0,
+      "emit_pretty_mbps": 729.886,
+      "emit_pretty_ns": 92499792.0,
+      "fh_data": "not_applicable (JSON is a PRD non-goal)",
+      "json_bytes": 67522781.0,
+      "parse_mbps": 575.746,
+      "parse_ms_per_op": 117.279,
+      "parse_ns": 117278667.0
+    },
+    "large_8m.json": {
+      "compact_bytes": 8161541.0,
+      "emit_compact_mbps": 782.122,
+      "emit_compact_ns": 10435125.0,
+      "emit_pretty_mbps": 716.608,
+      "emit_pretty_ns": 11389125.0,
+      "fh_data": "not_applicable (JSON is a PRD non-goal)",
+      "json_bytes": 8162581.0,
+      "parse_mbps": 564.79,
+      "parse_ms_per_op": 14.452,
+      "parse_ns": 14452417.0
+    },
+    "numbers_1m.json": {
+      "compact_bytes": 464172.0,
+      "emit_compact_mbps": 860.847,
+      "emit_compact_ns": 539203.778,
+      "emit_pretty_mbps": 833.849,
+      "emit_pretty_ns": 556662.0,
+      "fh_data": "not_applicable (JSON is a PRD non-goal)",
+      "json_bytes": 588652.0,
+      "parse_mbps": 527.318,
+      "parse_ms_per_op": 1.116,
+      "parse_ns": 1116312.5
+    },
+    "small.json": {
+      "compact_bytes": 149.0,
+      "emit_compact_mbps": 738.219,
+      "emit_compact_ns": 201.837,
+      "emit_pretty_mbps": 702.08,
+      "emit_pretty_ns": 212.227,
+      "fh_data": "not_applicable (JSON is a PRD non-goal)",
+      "json_bytes": 149.0,
+      "parse_mbps": 493.488,
+      "parse_ms_per_op": 0.0,
+      "parse_ns": 301.932
+    },
+    "strings_1m.json": {
+      "compact_bytes": 477781.0,
+      "emit_compact_mbps": 1148.55,
+      "emit_compact_ns": 415986.167,
+      "emit_pretty_mbps": 1143.891,
+      "emit_pretty_ns": 417680.583,
+      "fh_data": "not_applicable (JSON is a PRD non-goal)",
+      "json_bytes": 477781.0,
+      "parse_mbps": 870.811,
+      "parse_ms_per_op": 0.549,
+      "parse_ns": 548662.111
+    },
+    "wide_10k.json": {
+      "compact_bytes": 168891.0,
+      "emit_compact_mbps": 1137.022,
+      "emit_compact_ns": 148538.0,
+      "emit_pretty_mbps": 1083.951,
+      "emit_pretty_ns": 155810.484,
+      "fh_data": "not_applicable (JSON is a PRD non-goal)",
+      "json_bytes": 168891.0,
+      "parse_mbps": 548.839,
+      "parse_ms_per_op": 0.308,
+      "parse_ns": 307723.938
+    }
+  },
+  "limits_and_api": {
+    "deep_200_json": {
+      "eidata_nodes": 201,
+      "eidata_parse_ok": true,
+      "fh_data_error": "DepthLimit",
+      "fh_data_supported": false
+    },
+    "eidata_builder_depth_probe": {
+      "containers_512_ok": true,
+      "containers_513_ok": false,
+      "max_depth_const": 512
+    },
+    "error_size_bytes": {
+      "eidata": 8,
+      "fh_data": 12
+    },
+    "fh_data_builder_depth_128": {
+      "error": null,
+      "ok": true
+    },
+    "fh_data_builder_depth_129": {
+      "error": "DepthLimit",
+      "ok": false
+    },
+    "max_depth": {
+      "eidata": 512,
+      "fh_data": 128
+    },
+    "raw_non_utf8_key_lookup": {
+      "eidata_lookup_api": "get_key(&str) only; entries() exposes raw key bytes",
+      "fh_data_get_key_bytes": 1
+    }
+  }
+}

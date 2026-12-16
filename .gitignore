@@ -5,6 +5,8 @@
 
 # Cargo
 /Cargo.lock
+/bench/eidata_compare/Cargo.lock
+/bench/eidata_compare/target/
 
 # IDE / editor
 .idea/

@@ -3,11 +3,11 @@
 | 项 | 内容 |
 |---|---|
 | 文档名称 | fh_data 技术设计文档 |
-| 版本 | v1.0 |
+| 版本 | v1.1 |
 | 日期 | 2026-12-16 |
-| 状态 | 草案 |
-| 需求基线 | `docs/PRD.md` v2.0 |
-| 关联文档 | `README.md`、FhBin 格式规范（待补充，本文章节 4 为设计草案） |
+| 状态 | 已实现（与实现同步，基准结果见 `bench/results/latest.json`） |
+| 需求基线 | `docs/PRD.md` v2.1 |
+| 关联文档 | `README.md`、`docs/FHBIN_SPEC.md`（FhBin 格式规范，本文章节 4 为设计说明） |
 
 > 本文档回答"**如何实现** PRD 定义的需求"：数据结构、内存布局、格式布局、API 形态与关键算法。PRD 定义"**做什么**"，两者冲突时以 PRD 为准并修订本文档。FhBin 字节布局的**规范文本**以独立格式规范为唯一事实源，本文第 4 章描述其设计意图与校验流程。
 
@@ -19,7 +19,7 @@
 2. **热路径零抽象**：访问、查找、迭代、跳转只做数组下标与整数位运算，不经过迭代器适配层、不分配、不返回 `Result`。
 3. **偏移而非指针**：文档内所有字符串/字节/键引用都是相对缓冲区的 `(off, len)` 偏移，不持有裸指针或引用。这使"文档拥有缓冲"与"文档借用缓冲"可以共用同一套节点表示，也避免自引用结构。
 4. **正确性由构造保证，校验显式执行**：正常路径由不变量维护前置条件；解码与公开校验接口负责拒绝非法输入；恶意输入在任何路径都不 panic。
-5. **性能以基准为准**：所有标注"热路径"的设计都对应第 8 章的指标；阈值类参数（键字典采样规则、对象索引/查重分档）沿用 EiData 同项目既定决策（见第 12 章），后续由基准复核，不随意改动。
+5. **性能以基准为准**：所有标注"热路径"的设计都对应第 8 章的指标；阈值类参数（键字典采样规则、对象索引/查重分档）为本文档既定设计决策（见第 12 章），后续由基准复核，不随意改动。
 
 ## 2. 总体架构
 
@@ -30,12 +30,12 @@ src/
   lib.rs          公开根：重导出类型与函数
   error.rs        Error / ErrorCode / Result
   node.rs         Node 布局、ValueTag、flags、打包/解包辅助
-  doc.rs          Doc<'a>、PrimaryBuf、导航与读取（NodeView）、子树编码/比较
+  doc.rs          Doc<'a>、Store、导航与读取（NodeView/DocView）、子树编码/比较
   doc_mut.rs      DocMut、编辑操作、freeze/to_mut
   builder.rs      DocBuilder、缓冲复用、借出式写入
   index.rs        ObjectIndex（对象级哈希索引）
   path.rs         路径解析（点/方括号路径、RFC 6901 风格指针）
-  num.rs          整数/浮点解析与格式化
+  num.rs          标量级整数/浮点文本解析与格式化（辅助接口）
   validate.rs     普通校验与严格校验
   fhbin/
     mod.rs        decode / decode_owned / encode 入口
@@ -101,6 +101,9 @@ pub(crate) struct Node {
 - 标量与空容器不单独存 `subtree_size`，由 tag 直接推出为 1；`subtree_size()` 辅助函数统一读取。
 - `child_count` 与 `subtree_size` 均为 `u32`：每节点 16 字节，4 GiB 文档的节点数远小于 `u32::MAX`。
 
+- 节点下标类型：`pub type NodeId = u32;`（`nodes` 数组下标，根为 0；与 `NodeView.id: u32` 对应）。
+- 内存 `ValueTag` 共 8 类，布尔只占一类（`data` 为 0/1）；FhBin 线格式将布尔拆为两个 tag（`0x01` = false、`0x02` = true，见 4.3），解码时二者都映射为内存 `Bool` 节点，编码时按 `data` 写对应线格式 tag；其余 7 类一一对应。
+
 `flags` 位定义：
 
 | 位 | 名称 | 含义 |
@@ -153,33 +156,42 @@ depth(i)         = 由路径查找时沿栈得到，不存储（每节点不花�
 
 ```rust
 pub struct Doc<'a> {
-    nodes: Vec<Node>,
-    keys: Vec<KeyRef>,
-    primary: PrimaryBuf<'a>,   // 主字节存储：借用的输入/源缓冲，或自有缓冲
-    aux: Vec<u8>,              // 需复制数据时的内部独立缓冲（通常为空）
+    store: Store<'a>,
 }
 
-enum PrimaryBuf<'a> {
-    Borrowed(&'a [u8]),
-    Owned(Vec<u8>),
+pub(crate) struct Store<'a> {
+    nodes: Vec<Node>,
+    keys: Vec<KeyRef>,
+    owned: Vec<u8>,            // 自有主字节缓冲（owned 解码/owned builder/DocMut）
+    borrowed: &'a [u8],        // 借用的主字节缓冲（零拷贝解码/借出式 builder）
+    aux: Vec<u8>,              // 借出式 builder 中复制数据的内部独立缓冲
 }
 ```
 
-- **偏移自洽**：节点里只保存相对主/辅缓冲的 `u32` 偏移，不保存指针，因此 `Owned(Vec<u8>)` 变体不存在自引用问题——`decode_owned(Vec<u8>)` 把输入 `Vec` 直接移入 `primary`，节点偏移照旧有效，实现"接收自有缓冲的解码"无复制。
-- **零拷贝**：`decode(&'a [u8])` 后所有 Text/Bin/键偏移都指向输入缓冲中的对应字节位置；`ByteBuf::Borrowed` 绑定输入生命周期 `'a`。
-- `Doc` 不实现 `Clone`；`to_owned()` 把借用缓冲整体复制为自有 `Doc<'static>`；跨线程共享用 `Arc<Doc>`。
+- **偏移自洽**：节点里只保存相对主/辅缓冲的 `u32` 偏移，不保存指针，因此若存在自有缓冲或借用缓冲都不产生自引用问题——`decode_owned(Vec<u8>)` 把输入 `Vec` 直接移入 `store.owned`，`decode(&'a [u8])` 把输入切片存入 `store.borrowed` 且 `owned` 为空；`owned.is_empty()` 选择借用主缓冲，否则选择自有主缓冲。节点偏移照旧有效，实现"接收自有缓冲的解码"无复制。
+- **零拷贝**：`decode(&'a [u8])` 后所有 Text/Bin/键偏移都指向输入缓冲中的对应字节位置；`borrowed` 绑定输入生命周期 `'a`。
+- `Doc` 不实现 `Clone`；`to_owned()` 把字节整体复制为自有 `Doc<'static>`；跨线程共享用 `Arc<Doc>`。
 - `Doc` 自动满足 `Send + Sync`（仅含 `Vec`/`&[u8]`），不含 `Cell`/`Rc` 等内部可变状态。
+- 内部还保留按值传递的 `View<'d>`（`nodes/keys/primary/aux` 四个切片），供路径、校验、比较、编码等泛型函数使用；`Doc` 与 `DocMut::as_doc()` 共享同一份实现。
 
-**`NodeView<'d>`**：轻量 `Copy` 视图，内部为 `&'d Doc<'d>`（利用 `Doc<'a>` 对 `'a` 的协变，`Doc<'static>` 的引用也能缩短为 `'d`）+ `u32` 节点下标。所有读取方法都绑定文档生命周期：
+**`NodeView<'d>`**：轻量 `Copy` 视图（16 B），内部为 `&'d Store<'d>` + `u32` 节点下标 + 缓存的直接子节点数（`u32`，未缓存时可由节点惰性加载）。所有读取方法都绑定文档生命周期：
 
 ```rust
 #[derive(Clone, Copy)]
-pub struct NodeView<'d> { doc: &'d Doc<'d>, id: u32 }
+pub struct NodeView<'d> {
+    store: &'d Store<'d>,
+    id: u32,
+    children: u32, // 缓存的直接子节点数；0 表示标量或空容器，未知时为哨兵
+}
 ```
 
-读方法：`is_null() / as_bool() -> Option<bool> / as_i64() -> Option<i64> / as_f64() -> Option<f64> / as_str() -> Option<&str> / as_bytes() -> Result<&[u8], Error> / as_str_raw_bytes() -> &[u8] / as_array() -> Option<...> / as_object() -> Option<...> / len() / get_key(&self, key: &[u8]) -> Option<NodeView> / get_index(&self, i: usize) -> Option<NodeView> / iter() / entries() / get_path(...) / pointer(...) / subtree_end() ...`。
+- `DocView<'d>` 同样只保存 `&'d Store<'d>`（8 B），`Children`/`Entries`/`DocIter` 保存同一轻量引用；`NodeView` 由 72 B 缩为 16 B，递归遍历/子节点迭代不再复制 4 个切片。
+- 遍历步进对容器子节点做分支：标量子节点步长为 1，容器读取 `subtree_size`，避免标量数组迭代出现"加载→条件→下一地址"的依赖链停顿。
 
-- `as_str()` 是唯一允许返回 `&str` 的入口：未校验时先做 UTF-8 校验（失败返回 `InvalidUtf8`），不通过的话不泄出 `&str`；原始字节始终可由 `as_str_raw_bytes()` 访问。
+读方法：`is_null() / as_bool() -> Option<bool> / as_i64() -> Option<i64> / as_f64() -> Option<f64> / as_str() -> Result<&str, Error> / as_bytes() -> Option<&[u8]> / as_str_raw_bytes() -> Option<&[u8]> / as_array() -> Option<...> / as_object() -> Option<...> / len() / get_key(&self, key: &[u8]) -> Option<NodeView> / get_index(&self, i: usize) -> Option<NodeView> / iter() / entries() / get_path(...) / pointer(...) / subtree_end() ...`。
+
+- `as_str()` 是唯一允许返回 `&str` 的入口：类型不是 `Text` 返回 `InvalidTag`；未校验时先做 UTF-8 校验，失败返回 `InvalidUtf8`，不通过的话不泄出 `&str`；原始字节始终可由 `as_str_raw_bytes()` 访问（不做 UTF-8 校验，类型不是 `Text` 返回 `None`）。
+- `as_bytes()` 仅对 `Bin` 返回 `Some`，其余类型返回 `None`；类型不符的取值接口统一返回 `None`（`as_str()` 因 UTF-8 校验可能失败而返回 `Result`）。
 - 越界/类型不符的访问返回 `None` 或约定默认值（`get_i64()` 返回 0 等便捷接口），不 panic。
 - 遍历接口 `entries()` 产出 `(&[u8] key, NodeView)`，键保留原始字节，不要求 UTF-8。
 
@@ -187,17 +199,19 @@ pub struct NodeView<'d> { doc: &'d Doc<'d>, id: u32 }
 
 ```rust
 pub struct DocMut {
-    nodes: Vec<Node>,
-    keys: Vec<KeyRef>,
-    buf: Vec<u8>,        // 自有单一缓冲，所有 Text/Bin/键都写入这里
+    store: Store<'static>,     // nodes/keys/owned(buf) 全部自有；borrowed 为空、aux 为空
+    root_key_bloom: u64,       // 根对象成员键 64 位 bloom（无假阴性）
+    wide_cache: Option<Box<WideCache>>, // >32 成员对象的惰性键索引
+    _not_sync: PhantomData<Cell<()>>,
 }
 ```
 
-- 复用与 `Doc` 完全相同的 `Node`/`KeyRef` 布局，只是字节存储固定为自有 `Vec<u8>`（`DATA_AUX`/`KEY_AUX` 恒为 0）。
+- 复用与 `Doc` 完全相同的 `Node`/`KeyRef` 布局与 `Store` 容器，只是字节存储固定为 `store.owned`（`DATA_AUX`/`KEY_AUX` 恒为 0）。
 - `DocMut: Send`（不实现 `Sync`）；拥有数据，不借用任何外部缓冲。
-- `freeze(self) -> Doc<'static>`：直接把三个 `Vec` 移入 `Doc` 的 `nodes`/`keys`/`primary::Owned`，**无复制、无重排、无重新编码**；产出满足全部不变量。
-- 写入时把新字节追加到 `buf` 尾部；被删除/替换的旧字节暂留在缓冲中（占位垃圾），由显式 `DocMut::compact()` 在非热路径清理（与 EiData 一致：`take`/替换立即搬移节点，不留下不可达节点，只压缩 blob 死字节）。
-- 只读访问通过 `DocMut::as_doc(&self) -> DocView<'_>` 提供一个轻量借用视图：`DocView<'d>` 只借用 `&'d [Node]`、`&'d [KeyRef]` 与 `&'d [u8]`，对外暴露与 `Doc` 相同的只读方法（节点视图 `NodeView<'d>`、路径、索引等），与 `Doc` 共用同一套导航/比较/路径实现。
+- `freeze(self) -> Doc<'static>`：直接把 `Store` 的 `nodes`/`keys`/`owned` 移入 `Doc` 的 `Store`，**无复制、无重排、无重新编码**；产出满足全部不变量。
+- 写入时把新字节追加到 `store.owned` 尾部；被删除/替换的旧字节暂留在缓冲中（占位垃圾），由显式 `DocMut::compact()`/`shrink_to_fit()` 在非热路径清理：按存活字节精确重建 `owned`、移除未引用键表项并重映射 `node.key`、收缩内部容量（设计约定：`take`/替换立即搬移节点，不留下不可达节点）。
+- 只读访问通过 `DocMut::as_doc(&self) -> DocView<'_>` 提供一个轻量借用视图：`DocView<'d>`/`NodeView<'d>` 借用 `&'d Store<'d>`（`Store<'static>` 协变缩短），对外暴露与 `Doc` 相同的只读方法（节点视图 `NodeView<'d>`、路径、索引等），与 `Doc` 共用同一套导航/比较/路径实现。
+- **构造/编辑快路径**：根对象插入标量、字节串或空数组且根键 bloom 判定不存在时，走专用追加路径（直接追加键/字节/节点并更新根计数与 bloom，跳过通用子树验证/递归写入/线性扫描）；其余对象与小对象仍走通用路径。bloom 位只增不减（删除只产生假阳性），无假阴性，碰撞时退回通用查重。`insert_text`/`insert_bytes`/`insert_int`/`insert_dec`/`insert_bool` 直接接受借用标量/文本/字节并走同一准备节点路径（`insert_prepared`），无需构造临时 `Value` 或 `String`；既有键 upsert、嵌套对象、类型错误与原子性语义与 `insert` 一致。
 
 编辑算法（详见 6.2）：
 
@@ -212,19 +226,16 @@ pub struct DocBuilder<'src> {
     keys: Vec<KeyRef>,
     aux: Vec<u8>,              // 已复制字节（owned）
     source: Option<&'src [u8]>,// 借出式写入绑定的外部源缓冲
-    stack: [OpenFrame; 128],   // 栈上固定深度栈，不分配
+    stack: [NodeId; 128],      // 栈上固定深度栈，只存打开容器节点下标，不分配
     top: u8,
     pending_key: Option<PendingKey>,
-    depth_limit_ok: bool,
 }
-
-struct OpenFrame { idx: u32, child_count: u32, is_object: bool }
 ```
 
-- 构造流程只追加：`begin_object()/end_object()`、`begin_array()/end_array()`、`key(&[u8])`、`null()/bool()/int()/dec()/str()/bytes()`。每写入一个节点即追加到 `nodes` 末尾，并把当前打开容器的 `child_count` 加一；`end_*` 时用 `nodes.len() - frame.idx` 回填该容器的 `subtree_size` 与 `child_count`（容器节点在 `begin_*` 时占位写入，结束时原地修改）。
-- 无逐节点临时容器、无逐键堆分配（`key()` 只记录待定键，写入下一个节点时登记 `KeyRef`）。栈为 `[OpenFrame; 128]` 的栈上数组，构造器本身无嵌套堆分配。
+- 构造流程只追加：`begin_object()/end_object()`、`begin_array()/end_array()`、`key(&[u8])`、`null()/bool()/int()/dec()/str()/bytes()`。每写入一个节点即追加到 `nodes` 末尾，并把当前打开父容器节点低 32 位的 `child_count` 直接加一（打开期间 `subtree_size` 尚未回填）；`end_*` 时用 `nodes.len() - idx` 回填该容器的 `subtree_size`（容器节点在 `begin_*` 时占位写入，结束时原地修改）。
+- 无逐节点临时容器、无逐键堆分配（`key()` 只记录待定键，写入下一个节点时登记 `KeyRef`）。栈为 `[NodeId; 128]` 的栈上数组（512 B，而不是每帧带多个字段的展开帧），查找父容器/对象类型直接读对应节点；构造器本身无嵌套堆分配。
 - **非法状态**：`end_*` 与当前容器类型不符、未 `finish` 时仍有打开容器、`key()` 后未跟节点即结束/关闭、深度超限，均返回 `Error`，不 panic。
-- **不做键唯一性检查**（与 EiData 一致，保持构造热路径零查重开销）；重复键可用 `validate_strict()` 检出，文档须提示。
+- **不做键唯一性检查**（保持构造热路径零查重开销）；重复键可用 `validate_strict()` 检出，文档须提示。
 - **借出式写入**：调用方先绑定源缓冲（`DocBuilder::with_source(&'src [u8])` 或 `borrow(source)`），`str_borrowed(&'src [u8])` / `bytes_borrowed(&'src [u8])` 校验入参切片落在源缓冲范围内（起止指针相减得偏移），只登记 `(off, len)` 而不复制。`finish()` 时若绑定了源缓冲，产出 `primary = Borrowed(source)` 的 `Doc<'src>`；普通 owned 写入则产出 `primary = Owned(aux)`。若同时存在借出与 copied 数据，copied 数据放 `aux` 并由 `DATA_AUX`/`KEY_AUX` 选择（见 3.1）。
 - **缓冲复用**：`DocBuilder` 暴露 `reset()`（清空保留容量）与 `recycle(doc)`（接收归还的 `Doc`/`DocMut` 向量与缓冲，清空复用）。`DocMut::into_builder()`、缓存的 builder 循环"构造 → 使用 → 复用"不重复分配（指标：复用模式 ≥ 15 M 对象/s）。
 
@@ -237,7 +248,7 @@ struct OpenFrame { idx: u32, child_count: u32, is_object: bool }
 - **单遍解码**：解码器一次线性扫描即可建立节点表，无需两遍或随机跳转。
 - **确定性输出**：同一文档编码字节唯一；变长整数只用最短形式；键字典决策由确定性采样规则决定；`Dec` 按 IEEE-754 位型原样编码（不规范化 NaN，`-0.0` 保留符号位）。
 - **零拷贝**：Text/Bin/键的字节在输入中连续存放，节点只需记录相对输入的绝对偏移与长度。
-- **健壮解码**：所有读取带边界检查；堆分配有界（PRD 6.3：≤ 4 次）；深度用栈上定长栈校验。
+- **健壮解码**：所有读取带边界检查；堆分配有界（设计预算：≤ 4 次，见 4.5）；深度用栈上定长栈校验。
 
 ### 4.2 总体布局
 
@@ -291,6 +302,7 @@ keyref    := (无 KEY_DICT) varint(len) suffix(len)
 ```
 
 - `tag` 仅取 `0x00..=0x08`，其余为错误。每个节点恰好产生一个 `Node`。
+- 线格式与内存 tag 映射：线格式 `0x01`/`0x02` 分别产生内存 `Bool`（`data = 0` / `data = 1`）；线格式 `0x00`、`0x03..=0x08` 与内存 `ValueTag`（0、2..=7）一一对应（见 3.1）。
 - `suffix(len)` 为 `len` 个原始字节；解码时节点表记录的偏移就是输入缓冲中该字节的绝对偏移，Text/Bin/键字节**零拷贝**指向输入。
 - **整数**：`zigzag(i64) = (i << 1) ^ (i >> 63)` 后按 u64 varint；小绝对值 1–2 字节。
 - **浮点**：按 `to_bits()` 写 8 字节小端，**位型原样保留**：`-0.0` 的符号位、`NaN` 的位型、`±Inf` 均不做规范化，编码/解码逐位往返；比较规则（`-0.0 == +0.0`、NaN 视为相等）见 6.7，不影响编码的位级忠实。
@@ -300,23 +312,23 @@ keyref    := (无 KEY_DICT) varint(len) suffix(len)
 
 ### 4.4 键字典与附加段
 
-- **键字典**（按需启用，决策同 EiData 项目）：
+- **键字典**（按需启用）：
   - 启用时字典段为 `varint(entry_count) (varint(len) suffix(len))*`，`dict_index` 为条目下标，按**首次出现顺序**分配（保证确定性）。
   - **采样判定规则**：编码前采样文档前 **48 个成员键**，用 FNV-1a 哈希判断是否出现重复——
     - `node_count < 128` → 直接内联（文档太小，字典头占比不划算）；
     - 采样出现重复 → 启用 `KEY_DICT`，成员写 `varint(dict_index)`；
     - 采样全部互异 → 退回**内联**（成员写 `varint(len) + bytes`），避免"每个成员一次哈希插入"的纯开销。
     - 采样只比较哈希，假阳性只会多用字典，不影响正确性；解码器必须同时支持两种形态，因此判定规则可随实现演进。
-  - **单遍编码布局**：字典段位于节点流之后，头部 `node_len` 给出其偏移 `24 + node_len`；编码边写节点流边分配/追加字典条目（写进独立的 dict 缓冲），结束后拼到节点流尾部并回填头部，无需预扫描全部键（参考项目实测：全量预扫描统计去重比采样慢约 60%）。
-  - 参考项目实测理由：重复键语料（`config_1m`）仍走字典，体积 0.574×；互异键语料（`strings_1m`）退回内联后编码 1.6 → 7.8 GB/s、体积 0.866×。无重复键文档不付字典开销（PRD FR-01.7）。
-- **附加段**：头部声明的可选不透明字节区，长度严格校验、不参与节点寻址。沿用 EiData 版本演进规则（新增可选段用 flags 标记 + 长度前缀，旧实现按长度跳过）：当前版本**规范编码器永不产生非空附加段**（`EXTRA` 恒为 0、`extra_len` 恒为 0）；解码器遇到 `EXTRA` 置位时按 `extra_len` 校验边界后整段跳过、不解释内容，未知 flag 位仍必须为 0。
+  - **单遍编码布局**：字典段位于节点流之后，头部 `node_len` 给出其偏移 `24 + node_len`；编码边写节点流边分配/追加字典条目（写进独立的 dict 缓冲），结束后拼到节点流尾部并回填头部，无需预扫描全部键（避免全量预扫描统计去重的额外遍历；采样规则与阈值由 M5 基准复核）。
+  - **设计意图**：无重复键文档不付字典开销（PRD FR-01.7）；重复键文档启用字典以压缩载荷体积（PRD 6.3 对照目标）。阈值与采样长度以基准数据为准。
+- **附加段**：头部声明的可选不透明字节区，长度严格校验、不参与节点寻址。**版本演进规则：新增可选段用 flags 标记 + 长度前缀，旧实现按长度跳过**：当前版本**规范编码器永不产生非空附加段**（`EXTRA` 恒为 0、`extra_len` 恒为 0）；解码器遇到 `EXTRA` 置位时按 `extra_len` 校验边界后整段跳过、不解释内容，未知 flag 位仍必须为 0。
 
 ### 4.5 解码流程与校验
 
 解码是单遍迭代扫描，不递归（深 128 用定长栈，避免恶意输入导致递归栈溢出）：
 
 1. **头部校验**：长度 ≥ 24；`magic` 正确；`version == 1`；`flags` 无未知位；`reserved == 0`；`total_len == input.len()`（输入切片必须恰好是一个文档，头部声明之外的字节一律视为多余尾数据并拒绝）；各区段偏移/长度按 `total_len` 累加无溢出。
-2. **字典解析**（若 `KEY_DICT`）：字典段位于节点流之后，偏移 `24 + node_len` 由头部给出（可先于节点流随机访问，与 EiData 的 `dict_off` 定位方式一致）；读 `entry_count`，逐条读 `len + bytes`，登记为输入缓冲中的偏移区间 `Vec<KeyRef>`；校验条目数、长度不越出字典段。
+2. **字典解析**（若 `KEY_DICT`）：字典段位于节点流之后，偏移 `24 + node_len` 由头部给出（可先于节点流随机访问）；读 `entry_count`，逐条读 `len + bytes`，登记为输入缓冲中的偏移区间 `Vec<KeyRef>`；校验条目数、长度不越出字典段。
 3. **节点流扫描**：维护固定栈 `StackFrame { node_idx: u32, remaining: u32, is_object: bool }`（栈深 ≤ 128，满栈再开容器即 `DepthLimit`）。每读一个节点：
    - 在 `nodes` 末尾追加 `Node`；
    - 若父为 Object，先读 `keyref`：无字典时 `len + bytes` 的绝对偏移成为该节点的 `KeyRef`（键字节在输入流内）；有字典时 `dict_index` 取已解析 `KeyRef`；越界索引报错；
@@ -324,14 +336,17 @@ keyref    := (无 KEY_DICT) varint(len) suffix(len)
    - Array/Object 弹入新栈帧；标量则消费父帧计数；
    - 帧 `remaining == 0` 时弹栈，循环直至根栈帧完成。
 4. **唯一性与规范化检查**：
-   - **键唯一性**：每个 Object 的成员键在容器内必须唯一。分档规则同 EiData：成员数 ≤ 32 线性两两比较（先比长度再 `memcmp`）；> 32 用 FNV-1a 哈希 + 排序 + 相邻 `memcmp` 确认，O(m log m)，不得出现 O(m²)（参考项目宽对象 1 万键由 76.6 ms 降至 0.4 ms）。重复则 `DuplicateKey`。
+   - **键唯一性**：每个 Object 的成员键在容器内必须唯一。分档规则：成员数 ≤ 8 在解析时用长度掩码 + 命中后线性字节比较增量判重；> 8 在解析结束后用可复用开放寻址 `KeySet` 校验（槽位 64 位打包 `hash32 | node_id`，哈希命中后字节精确比较，O(m) 期望时间，不排序、不出现 O(m²)）；严格校验对 2..=32 成员用栈上两两比较、>32 复用同一 `KeySet`。重复则 `DuplicateKey`。
    - varint 必须最短形式（拒绝过长编码，保证同一逻辑值只有一种字节表示）。
    - 节点流结束位置必须恰为 `24 + node_len`，栈必须正好清空（单根、无孤儿、无截断）。
-5. **构造 `Doc`**：`nodes`、`keys`、`primary = Borrowed(input)`；完成。
+   - **小根对象快路径**：根为 Object、内联键、无字典/附加段时：`node_len ≤64` 先用极紧凑栈数组（≤8 标量成员，约 200 B 栈帧）解析，命中嵌套容器/超限/错误则安全回退；`node_len ≤128` 使用带小帧栈的栈上解析器（≤32 节点、深度 ≤16）完整支持嵌套容器，仅在成功时构造精确大小 `Vec`，否则回退通用解码器以保持错误码/位置一致。`small` 语料解码分配为 2 次 / 328 B。
+   - **容量预估**：解析前 peek 根容器子节点数，并校验 `child_count ≤ 剩余节点流字节数`（畸形输入不会用不可能的子节点数触发超量预分配）；节点表初始容量取 `max(基础估算, 根下界)` 并限制在 8M 条目内，超过后按已观测的字节/条目比在冷路径 `reserve_exact` 一次；键表在首次内联键或字典解析时按根对象成员数/字典条目数精确预留。大文档（如 64 MB 语料）解码分配次数 ≤3。
+   - **宽根对象校验快捷路径**：`decode` 对无字典宽内联根对象在线索化：若整个键表恰好只含根对象的成员键（`keys.len() == root_child_count`），直接对键表做哈希判重（无节点遍历/键索引间接寻址）；否则按根对象节点校验或通用宽对象扫描校验。哈希为确定性 32 位混合哈希，哈希命中仍逐字节精确比较，保证正确性。
+5. **构造 `Doc`**：`nodes`、`keys` 移入 `Store`；借用解码把输入切片放入 `store.borrowed`（`owned` 为空），完成。
 
-分配预算（PRD 6.3：≤ 4 次）：`nodes` 一次、`keys` 至多一次、字典 `Vec` 至多一次、宽对象唯一性临时缓冲（FNV-1a 哈希排序 scratch）至多一次（用可复用 scratch 时实际更少）。不分配任何字符串副本。
+分配预算（设计约定：≤ 4 次）：`nodes` 一次（增长时冷路径最多一次）、`keys` 至多一次、字典 `Vec` 至多一次、宽对象唯一性 `KeySet` 槽位至多一次（同一文档多个宽对象共享复用同一槽位缓冲）；小根对象快路径为 2 次（nodes+keys）或 1 次（空对象）。对 ≤4 KiB 的小节点流按「每键成员至少 2 字节」上界估算键表容量（键表初值取 `node_len/2+8`，节点表取 `node_len/8+8` 且与根下界取大），保证嵌套宽对象等对象密集小文档的 nodes/keys 不重复增长、总分配 ≤4 次；更大节点流仍按根节点 peeking 与观测字节/条目比增长。不分配任何字符串副本。畸形输入的可放大分配上界：初始预分配受输入节点流长度与 8M 节点上限共同约束（不可能的子节点数在 peek 阶段即忽略并交由主循环报错），增长仅按已观测字节/条目比在冷路径发生；`tests/alloc_count.rs` 对小输入声明巨大根子节点数的数组/对象验证分配 ≤4 KiB，并验证嵌套宽对象 ≤4 次分配。当前不新增可配置内存配额公开 API（避免扩大 API 面）；若后续有严格租户内存预算需求，再通过独立 ADR 评估可选 `DecodeLimits` 路径。
 
-`decode_owned(Vec<u8>)`：同上流程，结束后将输入 `Vec` 移入 `primary = Owned`，偏移不变（偏移而非指针，见 3.4）。
+`decode_owned(Vec<u8>)`：同上流程，结束后将输入 `Vec` 移入 `store.owned`（`borrowed` 为空），偏移不变（偏移而非指针，见 3.4）。
 
 ### 4.6 编码流程
 
@@ -356,6 +371,9 @@ keyref    := (无 KEY_DICT) varint(len) suffix(len)
 ## 5. 公开 API 设计要点
 
 ```rust
+// 节点下标
+pub type NodeId = u32;   // nodes 数组下标，根为 0
+
 // 错误
 pub struct Error { /* ErrorCode + pos(u32) + aux(u32) */ }   // Copy, 无堆分配
 impl Error {
@@ -386,6 +404,7 @@ impl Doc<'_> {
     pub fn validate(&self) -> Result<(), Error>;
     pub fn validate_strict(&self) -> Result<(), Error>;
     pub fn to_owned(&self) -> Doc<'static>;
+    pub fn shrink_to_fit(&mut self);
     pub fn to_mut(&self) -> Result<DocMut, Error>;           // 深拷贝；非法 UTF-8 文本/键返回 InvalidUtf8
     pub fn to_mut_shallow(&self) -> Result<DocMut, Error>;   // 浅拷贝：标量复制，容器复制为空容器
     pub fn build_indexes(&self, min_members: usize) -> ObjectIndexes<'_>;
@@ -395,10 +414,19 @@ impl Doc<'_> {
 // 可变文档
 impl DocMut {
     pub fn null() / bool(b) / int(i) / dec(f) / empty_array() / empty_object();
+    pub fn int_array(values: &[i64]) -> Result<DocMut, Error>;
+    pub fn dec_array(values: &[f64]) -> Result<DocMut, Error>;
+    pub fn f32_array(values: &[f32]) -> Result<DocMut, Error>;
+    pub fn bool_array(values: &[bool]) -> Result<DocMut, Error>;
     pub fn push(&mut self, parent: NodeId, value: Value) -> Result<NodeId, Error>;
     pub fn insert_at(&mut self, parent: NodeId, pos: usize, value: Value) -> Result<(), Error>;
     pub fn insert(&mut self, object: NodeId, key: &[u8], value: Value) -> Result<(), Error>;       // upsert
     pub fn insert_new(&mut self, object: NodeId, key: &[u8], value: Value) -> Result<(), Error>;   // 冲突报错不改容器
+    pub fn insert_text(&mut self, object: NodeId, key: &[u8], value: &str) -> Result<(), Error>;   // 借用写入，免 String 分配
+    pub fn insert_bytes(&mut self, object: NodeId, key: &[u8], value: &[u8]) -> Result<(), Error>;
+    pub fn insert_int(&mut self, object: NodeId, key: &[u8], value: i64) -> Result<(), Error>;
+    pub fn insert_dec(&mut self, object: NodeId, key: &[u8], value: f64) -> Result<(), Error>;
+    pub fn insert_bool(&mut self, object: NodeId, key: &[u8], value: bool) -> Result<(), Error>;
     pub fn remove(&mut self, parent: NodeId, pos: usize) -> Result<(), Error>;
     pub fn remove_key(&mut self, object: NodeId, key: &[u8]) -> Result<(), Error>;
     pub fn take(&mut self, parent: NodeId, pos: usize) -> Result<Value, Error>;
@@ -406,7 +434,8 @@ impl DocMut {
     pub fn set_path(&mut self, path: &str, value: Value) -> Result<(), Error>;
     pub fn as_doc(&self) -> DocView<'_>;   // 只读借用视图（与 Doc 共用导航/读取实现）
     pub fn freeze(self) -> Doc<'static>;
-    pub fn compact(&mut self);             // 压缩遗留 blob 字节（归还/替换后产生的死字节）
+    pub fn compact(&mut self);             // 压缩死字节与未引用键，重映射 node.key 并收缩容量
+    pub fn shrink_to_fit(&mut self);       // 容量收缩（等价于 compact + 收缩）
     pub fn into_builder(self) -> DocBuilder<'static>;  // 归还缓冲，零分配复用
 }
 
@@ -427,7 +456,7 @@ impl<'src> DocBuilder<'src> {
     pub fn bytes(&mut self, b: &[u8]) -> Result<(), Error>;
     pub fn str_borrowed(&mut self, s: &'src [u8]) -> Result<(), Error>;   // ≤ 'src，须在 source 内
     pub fn bytes_borrowed(&mut self, b: &'src [u8]) -> Result<(), Error>;
-    pub fn finish(self) -> Result<Doc<'src>, Error>;
+    pub fn finish(&mut self) -> Result<Doc<'src>, Error>;   // 清空构建状态（缓冲随 Doc 移出），builder 可继续 reset/recycle 使用
     pub fn reset(&mut self);
     pub fn recycle(&mut self, doc: Doc<'static>);
     pub fn recycle_mut(&mut self, doc: DocMut);
@@ -448,23 +477,25 @@ impl<'d> ObjectIndexes<'d> {
 API 细节约定：
 
 - 路径访问：点分路径 `a.b[2]` 的键段按字面字节（不含 `.`/`[` 的键直接匹配，不支持转义）；指针风格 `pointer()` 用 RFC 6901（`/a/b/2`、`~0`→`~`、`~1`→`/`，数字段按数组下标优先），两者都不分配内存、从左到右单遍解析。
-- `Value` 为写入用的临时值枚举（`Null/Bool/Int/Dec/Text(&str)/TextBytes/Bytes/Array/Object` 或内部借用），也可接受 `DocBuilder` 产出的子树；设计上编辑接口接收 `impl Into<Value>`，避免每个写入强制分配。
-- `ObjectIndex` 由用户显式构建并借用 `&'d Doc`（生命周期绑定文档，PRD FR-02.5）；`Doc` 本身不可变且无内部可变缓存，不自动建表。构建 O(k)，查找 O(1)；哈希为 FNV-1a、固定种子（不依赖随机种子，满足 G5）。查找阈值同 EiData：**≤ 8 成员线性；> 8 成员若已建索引走哈希，否则仍线性**；`build_indexes(min_members)` 为一次性为多个对象建索引的便捷入口。
+- `Value` 为写入用的 owned 临时值枚举：`Null/Bool/Int/Dec/Text(String)/TextBytes(Vec<u8>)/Bytes(Vec<u8>)/Array(Vec<Value>)/Object(Vec<(Vec<u8>, Value)>)`；编辑接口接收 `impl Into<Value>`（提供常用标量/字符串/字节串的 `From` 转换，`Value` 本身亦可直接传入），避免调用方额外包装。
+- `ObjectIndex` 由用户显式构建并借用 `&'d Doc`（生命周期绑定文档，PRD FR-02.5）；`Doc` 本身不可变且无内部可变缓存，不自动建表。构建 O(k)，查找 O(1)；哈希为 FNV-1a、固定种子（不依赖随机种子，满足 G5）。查找阈值：**≤ 8 成员线性；> 8 成员若已建索引走哈希，否则仍线性**；`build_indexes(min_members)` 为一次性为多个对象建索引的便捷入口。
 - `Doc`/`NodeView` 只实现 `PartialEq`（不实现 `Eq`），比较语义见 6.7。
-- **`to_mut` / `to_mut_shallow` 语义（同 EiData 决策）**：`to_mut()` 为显式深拷贝，复杂度 O(节点 + 字节)，文档与命名须体现成本；文本或键不是合法 UTF-8 时返回 `Err(InvalidUtf8)`，不做 `from_utf8_lossy` 静默替换（不可逆改写）。`to_mut_shallow()` 复制标量值，容器复制为**空容器**（不递归复制子节点，对应浅拷贝语义）。
-- **`DocBuilder` 不做键唯一性检查**（与 EiData 一致，降低构造热路径成本）；唯一性由 `validate_strict()` 检出，文档须提示。`DocMut` 的 `insert`/`insert_new` 仍维持容器内键唯一。
-- serde（FR-08）：`Serialize` 直接遍历节点；`Deserialize` 用 `DocBuilder` 构造（可借用 `&'de str` 的零拷贝路径通过 `visit_borrowed_str`/`visit_borrowed_bytes` 走借出式写入），产出 owned 文档（借用输入则生命周期绑定输入）；对象保持输入顺序；字节串走 `visit_bytes`；在文本格式中的有损表示写入文档说明。
+- **`to_mut` / `to_mut_shallow` 语义**：`to_mut()` 为显式深拷贝，复杂度 O(节点 + 字节)，文档与命名须体现成本；文本或键不是合法 UTF-8 时返回 `Err(InvalidUtf8)`，不做 `from_utf8_lossy` 静默替换（不可逆改写）。`to_mut_shallow()` 复制标量值，容器复制为**空容器**（不递归复制子节点，对应浅拷贝语义）。
+- **`DocBuilder` 不做键唯一性检查**（降低构造热路径成本）；唯一性由 `validate_strict()` 检出，文档须提示。`DocMut` 的 `insert`/`insert_new` 仍维持容器内键唯一。
+- serde（FR-08）：`Serialize` 直接遍历节点；`Deserialize` 用 `DocBuilder` 构造 owned 文档并在结束时校验对象键唯一性（重复键返回错误）（`visit_str`/`visit_borrowed_str`/`visit_bytes` 等统一复制进自有缓冲，生命周期实现为 `impl<'de, 'a> Deserialize<'de> for Doc<'a>`（输出 owned，兼容 `DeserializeOwned` 与 `Doc<'static>`））；对象保持输入顺序；字节串走 `visit_bytes`；在文本格式中的有损表示写入 README 说明。
 
 ## 6. 关键算法
 
 ### 6.1 对象键查找
 
-- **小对象（≤ 8 成员）**：线性扫描 children，逐个比较查询键与节点的 `KeyRef` 字节。8 成员对象目标 ≤ 25 ns（已实测 7.0 ns/次）。比较先用长度过滤再 `memcmp`。
+- **小对象（≤ 8 成员）**：线性扫描 children，逐个比较查询键与节点的 `KeyRef` 字节。8 成员对象目标 ≤ 25 ns。比较先用长度过滤再 `memcmp`。
 - **大对象（> 8 成员）**：`ObjectIndex`——显式构建的开放寻址表，建表时对每个键用 FNV-1a 哈希找桶；查询时哈希查询键，桶内按 (hash, 字节) 比较。无堆分配于查询热路径（`ObjectIndex` 自身拥有表）。未建索引时 `get_key` 仍线性查找（`build_indexes(min_members)` 可批量建表）。
-- **`insert`/`insert_new` 键去重**：与解码唯一性检查同分档（决策同 EiData）——成员数 ≤ 32 线性检查（先比长度）；> 32 使用 FNV-1a 哈希集合/排序查重（O(m log m)），避免 O(m²)；重复判断以字节 `memcmp` 兜底。
+- **`insert`/`insert_new` 键去重**：根对象用无假阴性 64 位键 bloom 先排除新键，命中/非根对象成员数 ≤ 32 线性检查（先比长度）；> 32 使用时维护的 `WideCache` 开放寻址索引（O(1) 均摊），重复判断以字节精确比较兜底。
 - 键表不重编号（3.2），因此删除成员无需改任何 `Node.key`。
 
 ### 6.2 编辑操作
+
+- **宽对象编辑索引缓存**：`DocMut` 内维护可选惰性 `WideCache`（仅当对象 >32 成员且发生查找/编辑时建立）；槽位记录 `(hash, key_index, node_id)`，在插入/删除/替换/移动路径增量更新或失效，避免重复宽对象编辑的 O(m²) 线性扫描；`freeze()` 丢弃缓存，不改变节点表/键表/字节缓冲布局。 `WideCache` 以 `Box` 惰性分配，避免膨胀 `DocMut` 本身；根对象另有 `root_key_bloom` 快速路径。
 
 定位：`find_child(parent, pos)` 沿 `next_sibling` 走 O(pos)；`find_key(object, key)` 线性或哈希。路径编辑先解析路径并沿栈下行，同时记录祖先节点下标栈（深度 ≤ 128，栈上数组），用于回写 `subtree_size`/`child_count`。
 
@@ -479,15 +510,15 @@ API 细节约定：
 
 ### 6.3 `freeze` / `to_mut` / `to_mut_shallow`
 
-- `DocMut::freeze(self)`：字段移动进 `Doc`，无复制无重排，产出全不变量满足；固定 3 次分配来源（nodes/keys/blob）在构造阶段发生，freeze 本身不新增分配。`DocMut::compact()` 可压缩归还/替换后遗留的 blob 字节（节点表中已无不可达节点）。
+- `DocMut::freeze(self)`：`Store`（nodes/keys/owned）移动进 `Doc`，无复制无重排，产出全不变量满足；固定 3 次分配来源（nodes/keys/blob）在构造阶段发生，freeze 本身不新增分配。`DocMut::compact()` 可压缩归还/替换后遗留的 blob 字节（节点表中已无不可达节点）。
 - `Doc::to_owned()`：复制节点表、键表与主/辅缓冲（整体备份），返回 `Doc<'static>`。
-- **`Doc::to_mut()`（深拷贝，决策同 EiData）**：按先序复制节点表，并把所有 Text/Bin/键字节复制进自有 `buf`，O(节点 + 字节)，与源缓冲是否借用无关；文本或键非法 UTF-8 时返回 `Err(InvalidUtf8)`（不做 lossy 替换，避免静默改值）。
-- **`Doc::to_mut_shallow()`（浅拷贝，决策同 EiData）**：复制标量值，容器复制为**空容器**（不递归复制子节点），同样返回 `Result`（非法 UTF-8 报错）。这对应 PRD "深拷贝与浅拷贝转换"的两种语义。
+- **`Doc::to_mut()`（深拷贝）**：按先序复制节点表，并把所有 Text/Bin/键字节复制进自有 `buf`，O(节点 + 字节)，与源缓冲是否借用无关；文本或键非法 UTF-8 时返回 `Err(InvalidUtf8)`（不做 lossy 替换，避免静默改值）。
+- **`Doc::to_mut_shallow()`（浅拷贝）**：复制标量值，容器复制为**空容器**（不递归复制子节点），同样返回 `Result`（非法 UTF-8 报错）。这对应 PRD "深拷贝与浅拷贝转换"的两种语义。
 - **不提供 `into_mut` 移动式转换**：跨表示移动会破坏借用语义，复用走 `DocMut::into_builder()` / `DocBuilder` 的缓冲归还接口。
 
 ### 6.4 校验接口
 
-- **普通校验 `validate`**：检查内部结构不变量——根存在且为节点 0；每个容器的 `child_count` 与 `subtree_size` 与前序结构一致；节点下标、`subtree_size` 不越界；子区间不重叠无空洞；所有 Text/Bin/Key 偏移在对应缓冲范围内；`key` 索引有效；深度 ≤ 128；`flags` 保留位为 0；节点数 ≤ `u32::MAX`。O(n)、无分配。
+- **普通校验 `validate`**：检查内部结构不变量——根存在且为节点 0；每个容器的 `child_count` 与 `subtree_size` 与前序结构一致；节点下标、`subtree_size` 不越界；子区间不重叠无空洞；所有 Text/Bin/Key 偏移在对应缓冲范围内；`key` 索引有效；深度 ≤ 128；`flags` 保留位为 0，`TEXT_VALIDATED` 仅允许出现在 `Text` 节点，`DATA_AUX`/`KEY_AUX` 仅用于对应字节/键引用；节点数 ≤ `u32::MAX`。O(n)、无分配。
 - **严格校验 `validate_strict`**：在普通校验上追加——每个 Text 字节合法 UTF-8（只检查，不修改 `Doc`、不写缓存）、每个 Object 内键唯一（大对象用哈希，复杂度 O(n) 均摊）、键表无未引用条目（可选报告）；对恶意构造的文档同样无 panic。
 
 ### 6.5 UTF-8 惰性校验
@@ -502,25 +533,27 @@ API 细节约定：
 
 ### 6.6 数值处理
 
+- **职责边界**：数值文本解析/格式化是标量级辅助接口（供 serde 互操作与上层自定义格式集成，PRD FR-05）；本库不提供任何文本文档格式（JSON/TOML/YAML 等）的解析或输出。
 - **`Int`（i64）**：解析按字节手动扫描（无分配、无 String）：符号、数字累加用 `checked_mul/checked_add`，越界返回 `ParseIntOverflow`（覆盖 `i64::MIN/MAX` 边界）。FhBin 的 zigzag varint 覆盖 `i64` 全范围。
-- **`Dec`（f64）**：解析用 Rust `core` 的 `str::parse::<f64>()`（正确舍入）；输出用核心最短往返格式化（`Display` 最短且可往返，BR-07），不分配（写进调用方缓冲）或使用栈上缓冲；`-0.0` 保留符号位。
-- **非有限值与下溢（决策同 EiData）**：
-  - **数字解析拒绝非有限结果**：`1e999` 等解析为 `±inf` 的文本返回 `NumberOutOfRange`（与参考项目一致，不再静默存为 `Dec(inf)`）；下溢为 `0` 但有效数字非零（如 `1e-400`）同样返回 `NumberOutOfRange`（丢精度拒绝）。
+- **`Dec`（f64）文本转换**：解析用 Rust `core` 的 `str::parse::<f64>()`（正确舍入）；格式化对有限值使用核心最短往返格式化（`Display` 最短且可往返），不分配（写进调用方缓冲）或使用栈上缓冲；`-0.0` 保留符号位。
+- **非有限值与下溢**：
+  - **数字文本解析拒绝非有限结果**：`1e999` 等解析为 `±inf` 的文本、非有限字面量（`NaN`/`inf` 等）均返回 `NumberOutOfRange`；下溢为 `0` 但有效数字非零（如 `1e-400`）同样返回 `NumberOutOfRange`（丢精度拒绝）。
   - **值模型与 FhBin 保留位型**：`DocMut::dec(f64)` / 构造器允许任意 `f64`（含 `NaN`、`±Inf`），FhBin 按 IEEE-754 位型 8 字节小端原样编码，不规范化 NaN（见 4.3）；`-0.0` 符号位保留。
-  - **文本化输出约定**：`NaN` / `±Inf` 在文本输出中映射为 `null`（与 EiData 的 BR-20 一致）；有限值走最短往返格式化。若未来提供文本格式适配，沿用该规则。
-- 类型不匹配：转换接口返回 `None`，便捷取值返回约定默认值（0/0.0/false）。`as_i64()` 对超出 i64 范围的 `Dec` 按浮点饱和语义处理（如 `1e300` → `i64::MAX`、`NaN` → `0`，同 EiData）。
+  - **标量文本格式化约定**：有限值走最短往返格式化；非有限值按 IEEE 文本名称输出（`NaN`、`inf`、`-inf`）。本库不存在文本文档输出，不做 JSON 风格 `null` 映射；serde 目标格式对非有限值的表示由该格式自身决定。
+- 类型不匹配：转换接口返回 `None`，便捷取值返回约定默认值（0/0.0/false）。`as_i64()` 对超出 i64 范围的 `Dec` 按浮点饱和语义处理（如 `1e300` → `i64::MAX`、`NaN` → `0`）。
 
 ### 6.7 比较与哈希
 
 - 类型不同即不相等（BR-05）。
 - `Text`/`Bin` 按字节比较；`Array` 顺序敏感；`Object` 默认顺序无关（按成员集合比较），`eq_ordered` 要求顺序一致。
-- **`Dec` 比较（决策同 EiData）**：**精确比较**——`a == b || (a.is_nan() && b.is_nan())`（IEEE `==` 使 `-0.0 == +0.0`；NaN 视为相等以保证 `PartialEq` 自反）。不再使用 `EPSILON`/相对误差容差（容差相等不满足传递性，无法满足等价关系与哈希一致性）；`Doc`/`NodeView` 只实现 `PartialEq`，**不实现 `Eq`**（沿用 EiData 在代码审查中的处理）。PRD FR-04.2 中"按相对误差规则"的措辞需相应修订为精确比较。
+- **`Dec` 比较**：**精确比较**——`a == b || (a.is_nan() && b.is_nan())`（IEEE `==` 使 `-0.0 == +0.0`；NaN 视为相等以保证 `PartialEq` 自反）。不使用 `EPSILON`/相对误差容差（容差相等不满足传递性，无法满足等价关系与哈希一致性）；`Doc`/`NodeView` 只实现 `PartialEq`，**不实现 `Eq`**。PRD FR-04.2 已同步规定为精确比较。
 - 哈希实现（与上述相等语义一致，FR-04.4）：编解码器一致、无堆分配；对 `Dec` 先规范化（`-0.0` → `+0.0`、任意 NaN → 固定位型）再哈希，保证 `-0.0`/`+0.0` 哈希相同、所有 NaN 哈希相同；`Object` 顺序无关哈希按成员哈希组合去序（异或累加 + 成员数混合，避免排序分配），`Hash for NodeView` 与 `eq` 一致；字符串/键哈希用确定性 FNV-1a 风格（不引入外部 crate，种子固定）。
+- **对象相等比较的分配例外（已决说明）**：`Hash` 实现全程无堆分配；`NodeView`/`Doc` 相等比较的常见同序路径（`object_eq_ordered_quick`）无堆分配，≤32 成员对象线性匹配也无分配。成员数 >32 且成员顺序不同的对象比较当前使用 O(m) 临时 `Vec` 做哈希排序以维持 O(m log m) 精确匹配（精确集合相等在无辅助空间下无法同时保持亚二次时间）；`eq_ordered` 始终无分配。该例外已同步至 PRD FR-04.4，如需彻底零分配需接受 O(m²) 或引入外部工作区接口，另行评审。
 
 ## 7. 错误模型与安全边界
 
 - `Error` 为 `Copy` 的轻量结构（`ErrorCode` + `pos: u32` + 可选辅助字段），不含 `String`/`Box`；`Display` 时才根据 code/pos 生成详细文本，热路径不构造消息。`ErrorCode` 标记 `#[non_exhaustive]` 以支持未来扩展（FR-06：可扩展枚举；注意对下游 match 的约束会在格式规范中说明）。提供公开构造函数支持自定义格式复用/集成。
-- **无 panic 保证**：所有面向输入的 API（decode、validate、路径解析、数值解析、serde）对任意字节输入只返回 `Result`/`Option`；内部索引访问使用 `get` 并转换为错误，或使用已由前置不变量保证的受检路径；`unsafe` 仅在内部必要处使用且需安全证明（公开 API 不得要求调用方 `unsafe`）；实际上计划纯安全 Rust 实现。
+- **无 panic 保证**：所有面向输入的 API（decode、validate、路径解析、数值解析、serde）对任意字节输入只返回 `Result`/`Option`；内部索引访问使用 `get` 并转换为错误，或使用已由前置不变量保证的受检路径；`unsafe` 仅在内部必要处使用且需安全证明（公开 API 不得要求调用方 `unsafe`）；实现为纯安全 Rust，不使用 `unsafe`。
 - **算术安全**：所有偏移/长度加法用 `u64`/checked 运算，防止 u32 回绕导致越界；所有切片索引前校验范围。
 - **资源边界**：解码、校验、遍历对内存用量的上界与输入成线性（节点数 ≤ 输入字节数）；深度栈定长 128；变长整数最多 10 字节；无无限循环（所有循环前进至少 1 字节或栈帧出栈）。
 - 大端目标：编译期 `#[cfg(target_endian = "big")] compile_error!(...)`。
@@ -531,22 +564,26 @@ API 细节约定：
 
 | 操作 | 关键设计 | PRD 6.2 指标 |
 |---|---|---|
-| FhBin 编码 | 单遍前序写、顺序写缓冲、字符串直接 `memcpy`、缓冲复用输出、键字典仅采样前 48 个成员键（FNV-1a，不做全量预扫描）、长度回填不二次扫描 | ≥ 1.0 / 2.0 GB/s |
-| FhBin 解码 | 单遍线性扫描、写入 16B 节点、无 UTF-8 校验、固定栈、≤4 分配、尽量少分支（tag 查表/窄类型） | ≥ 200 M 节点/s；数据 ≥ 2.4 GB/s；目标 250 M |
+| FhBin 编码 | 单遍前序写、标量/对象成员内联快循环、键字典采样前 48 成员键（FNV-1a，不做全量预扫描）、字典缓存 + 短键内联比较、缓冲复用输出、长度回填不二次扫描 | ≥ 1.0 / 2.0 GB/s |
+| FhBin 解码 | 单遍线性扫描、标量数组快循环、小根对象快路径、根节点容量预估 + 冷路径自适应增长、写入 16B 节点、无 UTF-8 校验、固定栈、≤4 分配、宽对象复用哈希集合判重 | ≥ 200 M 节点/s；数据 ≥ 2.4 GB/s；目标 250 M |
 | 对象键查找（8 成员） | 连续 `nodes` + `keys` 内联、长度先行过滤、短键 `memcmp` | ≤ 25 / 12 ns |
 | 大对象键查找 | `ObjectIndex` 哈希表、O(1) 均摊 | ≤ 80 / 40 ns |
 | 顺序遍历 | 对 `&[Node]` 简单下标循环；迭代器在 release 下展开同构 | ≥ 150 M 节点/s |
 | 子树跳过 | `i + subtree_size` 一次读 + 加法 O(1) | ≤ 10 / 5 ns |
 | 标量取值 | `nodes[i]` 索引 + tag 匹配 + 位域提取，无 `Result` | ≤ 2 / 1 ns |
 | 小数组随机访问 | 沿 `subtree_size` 跳 i 次 | ≤ 15 / 8 ns（i ≤ 8） |
-| 可变文档构造 | Vec 追加 + 栈上父栈 + 容量复用；常见追加至末尾摊还 O(1) | ≥ 10 / 15 M 对象/s |
-| 追加式构造 | 追加式写节点；复用模式零分配；无逐键临时分配 | 新建 ≥ 10/15 M；复用 ≥ 15/25 M 对象/s |
+| 可变文档构造 | 根对象标量快路径 + 根键 bloom + Vec 追加；常见末尾追加 O(1)，`WideCache` 保持宽对象编辑 O(1) 均摊 | ≥ 10 / 15 M 对象/s |
+| 追加式构造 | 追加式写节点、紧凑 `[NodeId;128]` 栈、容器子计数就地维护；复用模式零分配；无逐键临时分配 | 新建 ≥ 10/15 M；复用 ≥ 15/25 M 对象/s |
 
-### 8.2 实测状态与基准补齐
+### 8.2 基准结果与偏差说明
 
-PRD 6.3 已记录的可达项（编码、8 成员键查找、顺序遍历达标或超目标；解码节点吞吐、构造吞吐达达标线）与本设计一致。尚无专项实测的 4 项（大对象索引查找、子树跳过、标量取值、小数组随机访问）在本设计落地后补基准；设计中的结构选择（`subtree_size` 内联、`Node` 16B 紧凑）正是为这些指标服务。**标量取值目标 ≤ 1 ns 偏激进**（3–4 个周期内需完成索引 + 判别），沿用 PRD 目标但在基准中如实记录。
+基准已落地并可复现（`cargo bench`，固定语料，单线程，`--release`/bench profile：`lto="thin"`、`codegen-units=1`，7 次测量取中位数；完整环境、版本与结果见 `bench/results/latest.json` 与 `bench/results/baseline.json`，可读汇总见 `docs/BENCHMARK_REPORT.md`）。本机参考环境：Apple M5 Max / 128 GiB / macOS Darwin 27.0.0 / rustc 1.95.0。
 
-**分配约束**：访问热路径零分配（不构造临时 `Vec`/`String`/`Error` 的堆数据）；解码 ≤ 4 次；编码的字典采样至多 48 个键的哈希（可栈上完成，不分配）；基准脚本自带分配计数验证。
+PRD 6.2 全部指标达到达标线（AC-08）：典型文档 FhBin 编码 **3.82 GB/s**（复用 3.81 GB/s；达标线 ≥1.0，目标 ≥2.0）；解码 **256.3 M nodes/s**、3.47 GB/s（达标线 ≥200 M nodes/s 且 ≥2.4 GB/s，目标 ≥250 M nodes/s）；8 成员键查找 ~8.9 ns、大对象索引查找 ~7.9 ns、顺序遍历 ~8,169 M nodes/s、子树跳过 ~0.24 ns、标量取值 ~0.25 ns、小数组随机访问 ~1.5 ns；`DocMut` 构造 **17.0 M 对象/s**、`DocBuilder` 新建 **17.3 M 对象/s**、复用 **35.5 M 对象/s**，全部达到目标。
+
+PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与进程，全部取三者最优数）：编码吞吐比中位 **1.464×**（达标 ≥0.90×，目标 ≥1.00×）、解码吞吐比中位 **3.291×**（达标 ≥1.50×，目标 ≥2.00×）；高键重复语料载荷为最优实现的 **0.270×**（减少 73.0%）；其余语料载荷比中位 **1.011**（达标 ≤1.05；`deep_nested` 2.178 为 v1 不引入内联短容器/小整数变体的已决取舍）；小文档编码/解码延迟加速 **1.685× / 1.516×**（目标均 ≥1.20×）；所有单个语料编码吞吐比 ≥1.159×。EiData 同进程对标详见 `docs/BENCHMARK_REPORT.md`：多数语料编码/解码达到或超过 EiData（`strings_1m` 编 1.18×/解 1.21×、`wide_10k` 解 1.16×、`config_1m` 编 1.20×、`large_*` 编码 1.22×~1.23×、`small` 解码 1.21× / 328 B），`wide_10k` 编码 0.995× 与 `large_8m`/`large_64m` 解码约 0.98×/0.99× 处于测量波动边界（均略低于 1.0×）。
+
+**分配约束**：访问热路径零分配（不构造临时 `Vec`/`String`/`Error` 的堆数据）；解码 ≤ 4 次（由 `tests/alloc_count.rs` 的计数分配器对典型文档、字典文档、8000 键宽对象、>1M 节点大文档、小嵌套对象与畸形超大根计数验证）；实现按根节点 peeking 与观测字节/条目比预估初始容量，宽对象唯一性校验复用开放寻址 `KeySet`/根键表直查；编码按节点数与字节负载预估输出容量避免字符串密集/宽对象重分配，字典缓存命中使用短键内联比较避免 `bcmp` 调用，动态字节写入使用分块内联存储辅助函数；`bench/check_regression.py` 固化基线与回归门禁，CI 在无外部 EiData 仓库时显式跳过 EiData 段。
 
 ## 9. 测试与基准计划
 
@@ -554,13 +591,13 @@ PRD 6.3 已记录的可达项（编码、8 成员键查找、顺序遍历达标�
 
 - **单元测试**：每个模块内部的边界与算法测试（varint 极值/最短性、位域打包、路径解析、数值解析溢出与边界、哈希一致性）。
 - **属性/往返测试**：随机生成文档（各类型、深浅嵌套、宽对象、空容器、标量根、转义/非 UTF-8 键、非法 UTF-8 文本）→ encode → decode → 与原文等价；再编码字节完全一致（确定性）。equivalence 按 PRD 比较规则（含顺序无关/顺序相关）。
-- **畸形输入/模糊测试**：对合法编码做截断、位翻转、长度篡改、错误版本/标志、重复键、超深嵌套、越界偏移、非最短 varint、尾随数据；断言返回 `Err`、不 panic、无越界（可用 `cargo fuzz` 或自带变异器固定种子）。
+- **畸形输入/模糊测试**：对合法编码做截断、位翻转、长度篡改、错误版本/标志、重复键、超深嵌套、越界偏移、非最短 varint、尾随数据；断言返回 `Err`、不 panic、无越界（`tests/fhbin.rs` 与确定性种子 `tests/fuzz_smoke.rs` 覆盖随机字节/变异/结构化畸形）。`tests/golden.rs` 锁定 FhBin v1 内联与字典两种向量字节；`tests/alloc_count.rs` 覆盖小对象/宽对象/大文档/畸形分配预算。
 - **编辑/构造器测试**：每个编辑操作前后不变量（validate 全通过）、顺序、子树整体移除、失败不改变状态；`DocBuilder` 与 `DocMut` 构造同构文档结果一致（AC-06）；借出式写入的偏移正确性与 `source` 越界拒绝。
 - **性能基准**：固定语料（典型配置、大文档、宽对象、深层嵌套、数值密集、字符串密集）；`--release`、`lto="thin"`、`codegen-units=1`、单线程；多次取中位数结果写 `bench/results/latest.json`；对 4 个待补项先建基准再实现优化。
 - **分配测试**：访问热路径零分配、解码 ≤ 4 次分配、复用构造零新分配（可用计数分配器在测试构建中验证）。
 - **feature 矩阵**：`cargo test`、`cargo test --features serde`、`cargo test --no-default-features`。
 - **校验与安全**：`validate`/`validate_strict` 对人为破坏的内部状态能检出；大端目标编译失败（可用交叉编译检查）。
-- **已决语义回归测试**（锁住第 12 章决策）：`Dec` 精确比较（`-0.0 == +0.0`、NaN == NaN、纳秒级差异不等）；FhBin 对 `-0.0`/`NaN`/`±Inf` 位型逐位往返；数字解析对 `1e999`/`1e-400` 返回 `NumberOutOfRange`；文本化非有限值 → `null`；`to_mut()` 对非法 UTF-8 文本/键返回 `InvalidUtf8`、`to_mut_shallow()` 容器置空；`DocBuilder` 重复键由 `validate_strict()` 检出；字典启用与内联两种编码形态均可解码；尾随/声明外多余字节被拒绝。
+- **已决语义回归测试**（锁住第 12 章决策）：`Dec` 精确比较（`-0.0 == +0.0`、NaN == NaN、纳秒级差异不等）；FhBin 对 `-0.0`/`NaN`/`±Inf` 位型逐位往返；数字解析对 `1e999`/`1e-400` 返回 `NumberOutOfRange`；标量文本格式化非有限值输出（`NaN`/`inf`/`-inf`）；`to_mut()` 对非法 UTF-8 文本/键返回 `InvalidUtf8`、`to_mut_shallow()` 容器置空；`DocBuilder` 重复键由 `validate_strict()` 检出；字典启用与内联两种编码形态均可解码；尾随/声明外多余字节被拒绝。
 
 ## 10. 里程碑与模块对应
 
@@ -581,20 +618,20 @@ PRD 6.3 已记录的可达项（编码、8 成员键查找、顺序遍历达标�
 | `Doc` 无内部可变缓存与惰性 UTF-8 校验的取舍 | 仅在可变对象上缓存校验位；`Doc` 每次校验或由调用方先做 `validate_strict` |
 | 解码输出小于输入（压缩）导致偏移回绕/截断 | 所有长度/偏移加法 checked，输入边界严格校验 |
 | 借用源缓冲的生命周期难度 | 偏移模型 + `'src` 绑定；`decode_owned` 拥有输入；API 明确标注生命周期 |
-| 大对象重复键检查 O(m²) | 成员数 ≤ 32 线性；> 32 用 FNV-1a 哈希 + 排序确认，复用 scratch（同 EiData） |
+| 大对象重复键检查 O(m²) | 成员数 ≤ 32 线性/栈上两两比较；> 32 用可复用开放寻址 `KeySet`（hash32 + 字节精确比较，O(m) 期望） |
 | 浮点容差破坏等价关系 | 已决：`Dec` 精确比较（`-0.0 == +0.0`、NaN 视为相等），不做容差；仅实现 `PartialEq` |
 
-## 12. 已决问题（沿用 EiData 同项目决策）
+## 12. 已决问题（本项目既定决策）
 
-> 以下 7 项为原设计草案的开放问题，**决策与 EiData 项目（`/Users/solidest/WorkBuddy/spaces/2026_12_02_09-45-28`）的既定结论一致**；相关设计已同步到上文对应章节。
+> 以下 7 项为本项目对原设计草案开放问题的既定决策；相关设计已同步到上文对应章节。
 
-1. **`Dec` 相等语义 vs 哈希一致性** → **采用精确比较**：`a == b || (a.is_nan() && b.is_nan())`（IEEE `==` 下 `-0.0 == +0.0`；NaN 视为相等）。原相对误差/容差方案废除（不满足传递性，无法与哈希一致）；不提供 `eq_approx`。`Doc`/`NodeView` 只实现 `PartialEq`、不实现 `Eq`（EiData 代码审查 P3-6 的结论）。可选 `Hash` 与精确语义一致（先规范化 `-0.0`/NaN 再哈希）。PRD FR-04.2 措辞需同步改为精确比较。
-2. **非有限浮点输出约定** → **数字解析拒绝非有限结果**（`1e999` → `NumberOutOfRange`；`1e-400` 下溢丢精度同样拒绝）；值模型与 FhBin **原样保留 IEEE 位型**（不规范化 NaN）；**文本化输出将 `NaN`/`±Inf` 映射为 `null`**（EiData BR-20）；`-0.0` 保留符号位。
-3. **`to_mut()` 的"浅拷贝"语义** → `to_mut()` 为**显式深拷贝**，文本或键非法 UTF-8 时返回 `Err(InvalidUtf8)`（不做 lossy 替换）；`to_mut_shallow()` 复制标量、容器复制为**空容器**（EiData 对应 C 的 `Duplicate(recurse=false)`）；两者返回 `Result`。删除原草稿的 `into_mut` 解释；复用走 `DocMut::into_builder()` / 缓冲归还。
-4. **键字典与宽对象索引的启用阈值** → 键字典：`node_count < 128` 内联；否则采样前 **48 个成员键**用 FNV-1a 判重，有重复启用字典，全互异退回内联；字典按首次出现顺序、位于节点流之后、单遍编码。对象查找：**≤ 8 成员线性**，> 8 成员显式建 FNV-1a 开放寻址索引（`build_indexes(min_members)` 批量入口）；重复键查重/解码唯一性：**≤ 32 线性、> 32 哈希排序**（O(m log m)）。均为 EiData 已实测参数；M5 仅做复核，不改变默认规则。
-5. **附加数据段当前版本的合法形态** → 沿用 EiData 可选段演进规则（flags 标记 + 长度前缀，按长度跳过）：`EXTRA` 置位时按 `extra_len` 校验边界并整段跳过（内容不透明、不解释）；**规范编码器永不产生非空附加段**（`EXTRA`/`extra_len` 恒为 0）；未知 flag 位必须为 0 并拒绝。
-6. **是否增加极短字符串/小整数内联变体** → **不增加**。保持 `tag + payload` 简单规范：布尔已由 tag 内联、小整数由 zigzag varint 自然压缩为 1–2 字节；不为极短字符串引入额外内联编码（EiData 同样采用 varint 负载，未设内联变体）。若未来确需变更，递增 `version`，不在同版本扩展 tag。
-7. **解码输入是否允许尾部多余数据** → **不允许**：`total_len == input.len()`，节点流/字典/附加段必须精确耗尽声明长度，声明之外的任何字节都报错（EiData 解码 `total_len == buf.len()` 且要求 "无未解释尾字节"）。拼接/流式场景由调用方按头部 `total_len` 自行切分后再传入。
+1. **`Dec` 相等语义 vs 哈希一致性** → **采用精确比较**：`a == b || (a.is_nan() && b.is_nan())`（IEEE `==` 下 `-0.0 == +0.0`；NaN 视为相等）。原相对误差/容差方案废除（不满足传递性，无法与哈希一致）；不提供 `eq_approx`。`Doc`/`NodeView` 只实现 `PartialEq`、不实现 `Eq`。可选 `Hash` 与精确语义一致（先规范化 `-0.0`/NaN 再哈希）。PRD FR-04.2 已同步规定为精确比较。
+2. **非有限浮点输出约定** → **数字解析拒绝非有限结果**（`1e999` → `NumberOutOfRange`；`1e-400` 下溢丢精度同样拒绝）；值模型与 FhBin **原样保留 IEEE 位型**（不规范化 NaN）；**标量文本格式化对非有限值输出 `NaN`/`inf`/`-inf`**（本库不提供文本文档输出，不做 JSON 风格 `null` 映射）；`-0.0` 保留符号位。
+3. **`to_mut()` 的"浅拷贝"语义** → `to_mut()` 为**显式深拷贝**，文本或键非法 UTF-8 时返回 `Err(InvalidUtf8)`（不做 lossy 替换）；`to_mut_shallow()` 复制标量、容器复制为**空容器**；两者返回 `Result`。删除原草稿的 `into_mut` 解释；复用走 `DocMut::into_builder()` / 缓冲归还。
+4. **键字典与宽对象索引的启用阈值** → 键字典：`node_count < 128` 内联；否则采样前 **48 个成员键**用 FNV-1a 判重，有重复启用字典，全互异退回内联；字典按首次出现顺序、位于节点流之后、单遍编码。对象查找：**≤ 8 成员线性**，> 8 成员显式建 FNV-1a 开放寻址索引（`build_indexes(min_members)` 批量入口）；重复键查重/解码唯一性：**≤ 32 线性、> 32 可复用开放寻址 `KeySet`**（O(m) 期望；解码器 ≤8 成员解析时增量判重、>8 解析后统一校验）。以上为本项目默认参数，M5 基准复核；基准数据支持时再调整阈值。
+5. **附加数据段当前版本的合法形态** → 采用可选段演进规则（flags 标记 + 长度前缀，按长度跳过）：`EXTRA` 置位时按 `extra_len` 校验边界并整段跳过（内容不透明、不解释）；**规范编码器永不产生非空附加段**（`EXTRA`/`extra_len` 恒为 0）；未知 flag 位必须为 0 并拒绝。
+6. **是否增加极短字符串/小整数内联变体** → **不增加**。保持 `tag + payload` 简单规范：布尔已由 tag 内联、小整数由 zigzag varint 自然压缩为 1–2 字节；不为极短字符串引入额外内联编码。若未来确需变更，递增 `version`，不在同版本扩展 tag。
+7. **解码输入是否允许尾部多余数据** → **不允许**：`total_len == input.len()`，节点流/字典/附加段必须精确耗尽声明长度，声明之外的任何字节都报错。拼接/流式场景由调用方按头部 `total_len` 自行切分后再传入。
 
 ---
 
