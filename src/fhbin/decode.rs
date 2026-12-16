@@ -2,7 +2,10 @@ use crate::doc::View;
 use crate::error::{Error, ErrorCode, Result};
 use crate::fhbin::varint::{decode_varint, zigzag_decode};
 use crate::node::{KeyRef, Node, ValueTag, NO_KEY};
-use crate::validate::validate_wide_object_keys_unique;
+use crate::validate::{
+    validate_decoded_root_key_refs_unique, validate_decoded_root_wide_object_keys_unique,
+    validate_decoded_wide_object_keys_unique,
+};
 
 const HEADER_LEN: usize = 24;
 
@@ -52,11 +55,11 @@ fn grow_decode_table<T>(vec: &mut Vec<T>, pos: usize, node_start: usize, node_le
     vec.reserve_exact(target.saturating_sub(vec.len()));
 }
 
-/// Fast path for small root objects with inline keys and scalar values only.
-/// Falls back to the general decoder (`Ok(None)`) for anything else, leaving no
-/// observable state behind.
+/// Ultra-compact fast path for tiny scalar-only root objects (≤8 members).
+/// Its small stack footprint keeps fixed overhead low for very small docs;
+/// nested/oversized inputs fall through to the general small-object path.
 #[inline]
-fn try_decode_small_root_object(
+fn try_decode_small_root_scalars(
     input: &[u8],
     node_start: usize,
     node_end: usize,
@@ -65,9 +68,12 @@ fn try_decode_small_root_object(
         return Ok(None);
     }
     let mut pos = node_start + 1;
-    let cc_u64 = decode_varint(input, &mut pos, node_end)?;
+    let cc_u64 = match decode_varint(input, &mut pos, node_end) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
     if cc_u64 > (node_end - pos) as u64 {
-        return Err(Error::new(ErrorCode::Truncated, pos as u32));
+        return Ok(None);
     }
     if cc_u64 > 8 {
         return Ok(None);
@@ -75,7 +81,7 @@ fn try_decode_small_root_object(
     let cc = cc_u64 as usize;
     if cc == 0 {
         if pos != node_end {
-            return Err(Error::new(ErrorCode::InvalidStructure, pos as u32));
+            return Ok(None);
         }
         let nodes = vec![Node::container(ValueTag::Object, 0, 1)];
         return Ok(Some((nodes, Vec::new())));
@@ -83,9 +89,12 @@ fn try_decode_small_root_object(
     let mut nodes_arr = [Node::null(); 9];
     let mut keys_arr = [KeyRef::new(0, 0); 8];
     for i in 0..cc {
-        let len_u64 = decode_varint(input, &mut pos, node_end)?;
+        let len_u64 = match decode_varint(input, &mut pos, node_end) {
+            Ok(v) => v,
+            Err(_) => return Ok(None),
+        };
         if len_u64 > (node_end - pos) as u64 {
-            return Err(Error::new(ErrorCode::Truncated, pos as u32));
+            return Ok(None);
         }
         let len = len_u64 as usize;
         let off = pos;
@@ -95,14 +104,13 @@ fn try_decode_small_root_object(
                 && input[kr.off as usize..kr.off as usize + kr.len as usize]
                     == input[off..off + len]
             {
-                return Err(Error::new(ErrorCode::DuplicateKey, off as u32));
+                return Ok(None);
             }
         }
         keys_arr[i] = KeyRef::new(off as u32, len as u32);
         if pos >= node_end {
-            return Err(Error::new(ErrorCode::UnexpectedEof, pos as u32));
+            return Ok(None);
         }
-        let tag_pos = pos;
         let tag_byte = input[pos];
         pos += 1;
         let node = match tag_byte {
@@ -110,12 +118,15 @@ fn try_decode_small_root_object(
             0x01 => Node::bool(false),
             0x02 => Node::bool(true),
             0x03 => {
-                let u = decode_varint(input, &mut pos, node_end)?;
+                let u = match decode_varint(input, &mut pos, node_end) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(None),
+                };
                 Node::int(zigzag_decode(u))
             }
             0x04 => {
                 if node_end - pos < 8 {
-                    return Err(Error::new(ErrorCode::UnexpectedEof, pos as u32));
+                    return Ok(None);
                 }
                 let bits = u64::from_le_bytes([
                     input[pos],
@@ -131,9 +142,12 @@ fn try_decode_small_root_object(
                 Node::new_scalar(ValueTag::Dec, bits, 0)
             }
             0x05 | 0x06 => {
-                let len_u64 = decode_varint(input, &mut pos, node_end)?;
+                let len_u64 = match decode_varint(input, &mut pos, node_end) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(None),
+                };
                 if len_u64 > (node_end - pos) as u64 {
-                    return Err(Error::new(ErrorCode::Truncated, pos as u32));
+                    return Ok(None);
                 }
                 let len = len_u64 as usize;
                 let off = pos;
@@ -145,20 +159,238 @@ fn try_decode_small_root_object(
                 };
                 Node::bytes_node(tag, off as u32, len as u32, 0)
             }
-            0x07 | 0x08 => return Ok(None),
-            _ => return Err(Error::new(ErrorCode::InvalidTag, tag_pos as u32)),
+            _ => return Ok(None),
         };
         let mut node = node;
         node.key = i as u32;
         nodes_arr[i + 1] = node;
     }
     if pos != node_end {
-        return Err(Error::new(ErrorCode::InvalidStructure, pos as u32));
+        return Ok(None);
     }
     nodes_arr[0] = Node::container(ValueTag::Object, cc as u32, (cc + 1) as u32);
     Ok(Some((
         nodes_arr[..cc + 1].to_vec(),
         keys_arr[..cc].to_vec(),
+    )))
+}
+
+const SMALL_MAX_NODES: usize = 32;
+const SMALL_MAX_DEPTH: usize = 16;
+
+#[derive(Clone, Copy)]
+struct SmallFrame {
+    remaining: u32,
+    node_idx: u32,
+    is_object: bool,
+}
+
+/// Fast path for small root objects with inline keys, no dictionary/extra
+/// segment and a short node stream. Parses using stack arrays and only commits
+/// to exact-sized vectors once the whole document validates; any structural
+/// oddity (malformed input, too many nodes, deep nesting) falls back to the
+/// general decoder so error codes/positions are identical.
+#[inline]
+fn try_decode_small_root_object(
+    input: &[u8],
+    node_start: usize,
+    node_end: usize,
+) -> Result<Option<(Vec<Node>, Vec<KeyRef>)>> {
+    if input[node_start] != 0x08 {
+        return Ok(None);
+    }
+    let mut pos = node_start + 1;
+    let cc_u64 = match decode_varint(input, &mut pos, node_end) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    if cc_u64 > 8 || cc_u64 > (node_end - pos) as u64 {
+        return Ok(None);
+    }
+    let cc = cc_u64 as u32;
+    let mut nodes_buf = [Node::null(); SMALL_MAX_NODES];
+    let mut keys_buf = [KeyRef::new(0, 0); SMALL_MAX_NODES];
+    let mut frames = [SmallFrame {
+        remaining: 0,
+        node_idx: 0,
+        is_object: false,
+    }; SMALL_MAX_DEPTH];
+    nodes_buf[0] = if cc == 0 {
+        Node::container(ValueTag::Object, 0, 1)
+    } else {
+        Node::container(ValueTag::Object, cc, 0)
+    };
+    let mut node_count = 1usize;
+    let mut key_count = 0usize;
+    let mut sp = 0usize;
+    if cc > 0 {
+        frames[0] = SmallFrame {
+            remaining: cc,
+            node_idx: 0,
+            is_object: true,
+        };
+        sp = 1;
+    }
+
+    loop {
+        while sp > 0 && frames[sp - 1].remaining == 0 {
+            let frame = frames[sp - 1];
+            sp -= 1;
+            let sub = (node_count - frame.node_idx as usize) as u32;
+            nodes_buf[frame.node_idx as usize].set_subtree_size(sub);
+        }
+        if sp == 0 {
+            break;
+        }
+        let parent_is_object = frames[sp - 1].is_object;
+        let parent_idx = frames[sp - 1].node_idx as usize;
+        let mut key_idx_val = NO_KEY;
+        if parent_is_object {
+            let len_u64 = match decode_varint(input, &mut pos, node_end) {
+                Ok(v) => v,
+                Err(_) => return Ok(None),
+            };
+            if len_u64 > (node_end - pos) as u64 {
+                return Ok(None);
+            }
+            let len = len_u64 as usize;
+            let off = pos;
+            pos += len;
+            // Exact duplicate check against earlier direct members of this
+            // object (small objects have at most a handful of members).
+            let mut c = parent_idx + 1;
+            while c < node_count {
+                let child = nodes_buf[c];
+                if child.key != NO_KEY {
+                    if let Some(kr) = keys_buf.get(child.key as usize) {
+                        if kr.len as usize == len
+                            && input[kr.off as usize..(kr.off as usize + kr.len as usize)]
+                                == input[off..off + len]
+                        {
+                            return Ok(None);
+                        }
+                    }
+                }
+                let step = child.subtree_size() as usize;
+                if step == 0 {
+                    return Ok(None);
+                }
+                c += step;
+            }
+            if key_count >= SMALL_MAX_NODES {
+                return Ok(None);
+            }
+            key_idx_val = key_count as u32;
+            keys_buf[key_count] = KeyRef::new(off as u32, len as u32);
+            key_count += 1;
+        }
+        frames[sp - 1].remaining -= 1;
+        if pos >= node_end {
+            return Ok(None);
+        }
+        let tag_byte = input[pos];
+        pos += 1;
+        let mut push_cc = 0u32;
+        let mut push_obj = false;
+        let mut node = match tag_byte {
+            0x00 => Node::null(),
+            0x01 => Node::bool(false),
+            0x02 => Node::bool(true),
+            0x03 => {
+                let u = match decode_varint(input, &mut pos, node_end) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(None),
+                };
+                Node::int(zigzag_decode(u))
+            }
+            0x04 => {
+                if node_end - pos < 8 {
+                    return Ok(None);
+                }
+                let bits = u64::from_le_bytes([
+                    input[pos],
+                    input[pos + 1],
+                    input[pos + 2],
+                    input[pos + 3],
+                    input[pos + 4],
+                    input[pos + 5],
+                    input[pos + 6],
+                    input[pos + 7],
+                ]);
+                pos += 8;
+                Node::new_scalar(ValueTag::Dec, bits, 0)
+            }
+            0x05 | 0x06 => {
+                let len_u64 = match decode_varint(input, &mut pos, node_end) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(None),
+                };
+                if len_u64 > (node_end - pos) as u64 {
+                    return Ok(None);
+                }
+                let len = len_u64 as usize;
+                let off = pos;
+                pos += len;
+                let tag = if tag_byte == 0x05 {
+                    ValueTag::Text
+                } else {
+                    ValueTag::Bin
+                };
+                Node::bytes_node(tag, off as u32, len as u32, 0)
+            }
+            0x07 | 0x08 => {
+                if sp >= SMALL_MAX_DEPTH {
+                    return Ok(None);
+                }
+                let cc_u64 = match decode_varint(input, &mut pos, node_end) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(None),
+                };
+                if cc_u64 > (node_end - pos) as u64 {
+                    return Ok(None);
+                }
+                let cc = cc_u64 as u32;
+                let tag = if tag_byte == 0x07 {
+                    ValueTag::Array
+                } else {
+                    ValueTag::Object
+                };
+                if cc == 0 {
+                    Node::container(tag, 0, 1)
+                } else {
+                    push_cc = cc;
+                    push_obj = tag == ValueTag::Object;
+                    Node::container(tag, cc, 0)
+                }
+            }
+            _ => return Ok(None),
+        };
+        if node_count >= SMALL_MAX_NODES {
+            return Ok(None);
+        }
+        node.key = if parent_is_object {
+            key_idx_val
+        } else {
+            NO_KEY
+        };
+        let node_idx = node_count as u32;
+        nodes_buf[node_count] = node;
+        node_count += 1;
+        if push_cc > 0 {
+            frames[sp] = SmallFrame {
+                remaining: push_cc,
+                node_idx,
+                is_object: push_obj,
+            };
+            sp += 1;
+        }
+    }
+    if pos != node_end {
+        return Ok(None);
+    }
+    Ok(Some((
+        nodes_buf[..node_count].to_vec(),
+        keys_buf[..key_count].to_vec(),
     )))
 }
 
@@ -251,9 +483,16 @@ pub(crate) fn decode_into(input: &[u8]) -> Result<(Vec<Node>, Vec<KeyRef>)> {
     };
     let fast_dict = dict_flag && dict_unique && keys.len() <= 64;
 
-    if !dict_flag && extra_len_us == 0 && node_len_us > 0 && node_len_us <= 128 {
-        if let Some(result) = try_decode_small_root_object(input, node_start, node_end)? {
-            return Ok(result);
+    if !dict_flag && extra_len_us == 0 && node_len_us > 0 {
+        if node_len_us <= 64 {
+            if let Some(result) = try_decode_small_root_scalars(input, node_start, node_end)? {
+                return Ok(result);
+            }
+        }
+        if node_len_us <= 128 {
+            if let Some(result) = try_decode_small_root_object(input, node_start, node_end)? {
+                return Ok(result);
+            }
         }
     }
 
@@ -264,7 +503,10 @@ pub(crate) fn decode_into(input: &[u8]) -> Result<(Vec<Node>, Vec<KeyRef>)> {
         if tag == 0x07 || tag == 0x08 {
             let mut p = node_start + 1;
             match decode_varint(input, &mut p, node_end) {
-                Ok(cc) if cc <= u32::MAX as u64 => {
+                // Never preallocate from a count that cannot fit even as
+                // one-byte nodes in the remaining node stream: malformed input
+                // must not trigger oversized up-front allocations.
+                Ok(cc) if cc <= u32::MAX as u64 && cc <= (node_end - p) as u64 => {
                     let cc = cc as usize;
                     let lower = cc.saturating_add(1);
                     let obj = if tag == 0x08 { cc } else { 0 };
@@ -292,6 +534,7 @@ pub(crate) fn decode_into(input: &[u8]) -> Result<(Vec<Node>, Vec<KeyRef>)> {
     let mut pos = node_start;
     let mut first = true;
     let mut has_wide_object = false;
+    let mut has_nested_wide = false;
 
     loop {
         if !first {
@@ -538,6 +781,9 @@ pub(crate) fn decode_into(input: &[u8]) -> Result<(Vec<Node>, Vec<KeyRef>)> {
                     push_obj = tag == ValueTag::Object;
                     if push_obj && cc > 8 {
                         has_wide_object = true;
+                        if !first {
+                            has_nested_wide = true;
+                        }
                     }
                 }
             }
@@ -586,7 +832,17 @@ pub(crate) fn decode_into(input: &[u8]) -> Result<(Vec<Node>, Vec<KeyRef>)> {
             primary: input,
             aux: &[],
         };
-        validate_wide_object_keys_unique(&view)?;
+        if !dict_flag
+            && root_object_children > 8
+            && !has_nested_wide
+            && keys.len() == root_object_children
+        {
+            validate_decoded_root_key_refs_unique(&keys, input)?;
+        } else if root_object_children > 8 && !has_nested_wide {
+            validate_decoded_root_wide_object_keys_unique(&view, root_object_children as u32)?;
+        } else {
+            validate_decoded_wide_object_keys_unique(&view)?;
+        }
     }
 
     Ok((nodes, keys))

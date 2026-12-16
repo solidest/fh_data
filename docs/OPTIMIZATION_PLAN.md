@@ -345,3 +345,34 @@
 - `cargo clippy --all-targets --all-features -- -D warnings`：0 警告；`cargo fmt --all -- --check`：通过。
 - `cargo bench`：PRD 6.2 全部指标 `pass=true`，PRD 6.3 全部目标 `pass=true`。
 - EiData 同进程对标：`bench/eidata_compare` 成功运行；`python3 bench/check_regression.py` 通过（仅有未双重确认的噪声警告）。
+
+## 7. 第二轮改进与工程补齐（2026-12-16）
+
+在第一轮基础上，按后续建议逐项完成以下工作（FhBin v1 字节输出保持不变，golden vectors 校验通过）：
+
+1. **宽对象/字符串解码追平并反超（P0）**
+   - 新增解码专用宽对象校验路径与确定性 32 位混合哈希；当整个键表恰好属于根宽内联对象（`keys.len() == root_child_count`，覆盖 `strings_1m`/`wide_10k`）时直接对键表哈希判重，跳过节点遍历与键索引间接寻址；朴素/根节点路径保留并覆盖嵌套对象。
+   - 宽对象重复键测试扩展到首/中/尾/相邻/首尾、长键、嵌套宽对象与嵌套对象键等路径（`tests/scale.rs`）。
+   - 结果：`strings_1m` 解码 **1.193×**、`wide_10k` 解码 **1.231×**（目标 ≥1.00×）。
+2. **小文档解码固定开销（P0）**
+   - 小根对象解析改为双级栈上快路径：≤64 字节标量根用约 200 B 栈帧极紧凑解析；≤128 字节支持嵌套容器/小宽对象（≤32 节点、深度 ≤16），任何异常安全回退通用解码器；仅在成功时构造精确大小 `Vec`。
+   - 结果：`small.json` 解码 **1.182×**（目标 ≥0.95×），分配 2 次 / **328 B**（目标 ≤600 B）；MessagePack `small_doc` 解码加速 **1.504×**、编码 **1.563×**。
+3. **编码收尾（P0）**
+   - 字典/非字典对象快循环拆分、内联键写入；标量 Dec 合并 9 字节写入；按节点数与字节负载预估输出容量避免 `strings_1m`/`wide_object` 重分配；动态字节复制改分块内联存储 helper（`append_bytes`）。
+   - 结果：`strings_1m` 编码 **1.171×**、`numbers_1m` **1.042×**、`ints_100k` **1.000×**、`wide_10k` **1.040×**、`config/large_*` **1.23×~1.29×**；MessagePack 编码中位比 **1.367×**（目标 ≥1.15×），`wide_object` 编码 **1.147×**（目标 ≥1.00×）。
+4. **`DocMut` 借用标量写入 API（P1）**
+   - 新增 `insert_text`/`insert_bytes`/`insert_int`/`insert_dec`/`insert_bool`，经 `insert_prepared` 复用根对象快路径与通用 upsert 路径，不构造临时 `Value`/`String`；补充嵌套对象、顺序保持、类型不符原子性及容量足够时零分配测试。
+   - 结果：`DocMut` 7 节点含文本构造 **0.953×**（目标 ≥0.85×），5 节点构造/冻结 0.936×/0.998×。
+5. **解码分配上界加固（P1）**
+   - peek 阶段校验根子节点数不得超过剩余节点流字节数，畸形小输入声明巨大子节点数不再触发超量预分配；`tests/alloc_count.rs` 覆盖畸形数组/对象分配 ≤4 KiB；DESIGN §4.5 记录预分配上界与可配置配额 API 的评估结论（当前不新增公开 API）。
+6. **FhBin v2 体积评审（P2）**
+   - 新增 [docs/adr/0001-fhbin-v2-format.md](adr/0001-fhbin-v2-format.md)：评估短容器 tag、小整数内联、紧凑头部、短键/短字符串等候选及体积估算（`deep_nested` 233→~130 B、`numeric_dense` 2092→~1980 B、`small_doc` 74→~50 B）；结论为暂缓实施，保持 v1 与 PRD 单一格式约束，待 PRD 允许版本演进后再立项。
+7. **测试、文档与门禁补齐（P2）**
+   - 新增 `tests/golden.rs`（FhBin v1 内联/字典 golden 字节向量）、`tests/fuzz_smoke.rs`（确定性随机字节/变异/结构化畸形）、嵌套小对象分配与深嵌套回退测试；
+   - 新增 [docs/ERROR_CODES.md](ERROR_CODES.md)、[docs/adr/README.md](adr/README.md)、[`examples/basic.rs`](../examples/basic.rs) 与 CI `.github/workflows/ci.yml`（fmt/clippy/examples/feature 矩阵/基准门禁；无外部 EiData 仓库时显式跳过并记录原因）；
+   - `bench/check_regression.py` 支持 `--skip-eidata` 与缺失制品自动跳过，`bench/README.md`、README、DESIGN、本方案与基准报告同步最终数据。
+8. **最终验收摘要**
+   - PRD 6.2 全部达标线与目标通过（编码 3.77 GB/s、解码 258.3 M nodes/s、构造 16.5/16.6/35.2 M/s）；
+   - PRD 6.3 全部目标通过（编码中位 1.367×、解码中位 3.444×、`small_doc` 1.563×/1.504×）；
+   - EiData：`strings_1m`/`wide_10k`/`small` 解码 1.19×/1.23×/1.18×，上述编码语料 1.00×~1.29×，构造/遍历均 ≥0.85×；剩余 `large_8m`/`large_64m` 解码约 0.96×/0.98× 已记录；
+   - 全量测试矩阵、clippy、fmt、golden、fuzz smoke、分配测试与回归门禁通过（见最终提交说明/CI）。

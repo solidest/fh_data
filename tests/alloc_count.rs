@@ -197,6 +197,45 @@ fn allocation_budgets() {
     assert_eq!(n, 0, "DocMut into_builder reuse allocated {n} times");
     assert_eq!(fourth.root().get_index(0).unwrap().as_i64(), Some(9));
 
+    // --- Borrowed scalar helpers: zero allocation when capacity suffices ---
+    let mut sm = DocMut::empty_object();
+    let ((), n) = measure(|| {
+        sm.insert_int(0, b"id", 1).unwrap();
+        sm.insert_text(0, b"name", "abc").unwrap();
+        sm.insert_bool(0, b"ok", true).unwrap();
+    });
+    assert_eq!(n, 0, "borrowed scalar inserts allocated {n} times");
+    assert_eq!(
+        sm.as_doc()
+            .root()
+            .get_key(b"name")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        "abc"
+    );
+
+    // --- Malformed root count must not trigger oversized preallocation ---
+    let mut huge_node = Vec::new();
+    huge_node.push(0x07);
+    encode_varint(u32::MAX as u64 - 1, &mut huge_node);
+    let huge_array = raw_fhbin(0, &huge_node, &[], &[]);
+    let (res, allocs) = measure(|| decode(&huge_array));
+    assert!(res.is_err());
+    assert!(allocs <= 2, "malformed root array allocated {allocs} times");
+    let (_, huge_bytes) = measure_alloc_bytes(|| decode(&huge_array));
+    assert!(
+        huge_bytes <= 4096,
+        "malformed root array allocated {huge_bytes} B"
+    );
+    let mut huge_obj_node = Vec::new();
+    huge_obj_node.push(0x08);
+    encode_varint(u32::MAX as u64 - 1, &mut huge_obj_node);
+    let huge_obj = raw_fhbin(0, &huge_obj_node, &[], &[]);
+    let (res, _, bytes) = measure_inner(|| decode(&huge_obj));
+    assert!(res.is_err());
+    assert!(bytes <= 4096, "malformed root object allocated {bytes} B");
+
     // --- Error path: lightweight, no heap allocation ---
     let (code, n) = measure(|| {
         let e = Error::new(ErrorCode::InvalidHeader, 3);
@@ -225,6 +264,48 @@ fn allocation_budgets() {
     let (small_dec, n) = measure(|| decode(&small_bytes).unwrap());
     assert!(n <= 3, "small scalar root decode allocations {n} > 3");
     assert!(small_dec == small);
+
+    // --- Small root object with nested containers (fast path stack parse) ---
+    let mut nb = DocBuilder::new();
+    nb.begin_object().unwrap();
+    nb.key(b"id").unwrap();
+    nb.int(1).unwrap();
+    nb.key(b"name").unwrap();
+    nb.str("device-000001").unwrap();
+    nb.key(b"on").unwrap();
+    nb.bool(false).unwrap();
+    nb.key(b"level").unwrap();
+    nb.int(1).unwrap();
+    nb.key(b"voltage").unwrap();
+    nb.dec(0.51).unwrap();
+    nb.key(b"tags").unwrap();
+    nb.begin_array().unwrap();
+    nb.str("a").unwrap();
+    nb.str("b").unwrap();
+    nb.str("c").unwrap();
+    nb.end_array().unwrap();
+    nb.key(b"nested").unwrap();
+    nb.begin_object().unwrap();
+    nb.key(b"x").unwrap();
+    nb.int(1).unwrap();
+    nb.key(b"y").unwrap();
+    nb.dec(0.5).unwrap();
+    nb.key(b"ok").unwrap();
+    nb.bool(true).unwrap();
+    nb.end_object().unwrap();
+    nb.key(b"desc").unwrap();
+    nb.str("normal operation").unwrap();
+    nb.end_object().unwrap();
+    let small_nested = nb.finish().unwrap();
+    let sn_bytes = small_nested.encode_fhbin().unwrap();
+    let (sn_dec, n) = measure(|| decode(&sn_bytes).unwrap());
+    let (_, sn_alloc_bytes) = measure_alloc_bytes(|| decode(&sn_bytes).unwrap());
+    assert!(n <= 3, "small nested decode allocations {n} > 3");
+    assert!(
+        sn_alloc_bytes <= 600,
+        "small nested decode allocated {sn_alloc_bytes} B > 600 B"
+    );
+    assert!(sn_dec == small_nested);
 
     // --- Wide inline object decode: <= 4 allocations, modest bytes ---
     const WIDE: usize = 8_000;

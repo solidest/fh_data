@@ -9,7 +9,8 @@ Checks:
    only when both the absolute fh_data latency worsens and the paired
    fh_data/EiData ratio worsens beyond the tolerance, to avoid false
    positives from machine-wide frequency/load drift and EiData measurement
-   noise.
+   noise. If the EiData comparison artifacts are absent (or `--skip-eidata`
+   is passed), this step is skipped explicitly with a recorded reason.
 
 Exit status is non-zero if any check fails.
 """
@@ -145,13 +146,26 @@ def report_allocations(current: dict, baseline: dict) -> None:
 
 
 def main() -> int:
+    skip_eidata = "--skip-eidata" in sys.argv[1:]
+    if not LATEST.exists():
+        print(f"ERROR: missing {LATEST}; run `cargo bench` first.")
+        return 1
     latest = load(LATEST)
-    current = load(EIDATA_CURRENT)
-    baseline = load(EIDATA_BASELINE)
     failures: list[str] = []
     check_pass_flags(latest, failures)
-    compare_eidata(current, baseline, failures)
-    report_allocations(current, baseline)
+    if skip_eidata:
+        print("SKIP EiData comparison: --skip-eidata requested.")
+    elif not EIDATA_CURRENT.exists() or not EIDATA_BASELINE.exists():
+        print(
+            "SKIP EiData comparison: missing "
+            f"{EIDATA_CURRENT if not EIDATA_CURRENT.exists() else EIDATA_BASELINE}; "
+            "run bench/eidata_compare locally (requires external EiData checkout)."
+        )
+    else:
+        current = load(EIDATA_CURRENT)
+        baseline = load(EIDATA_BASELINE)
+        compare_eidata(current, baseline, failures)
+        report_allocations(current, baseline)
     if failures:
         print("REGRESSION CHECK FAILED:")
         for f in failures:

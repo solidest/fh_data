@@ -287,3 +287,135 @@ fn ac09_wide_duplicate_key_positions() {
         );
     }
 }
+
+#[test]
+fn ac09_wide_decode_validation_paths() {
+    // Path 1: root wide inline object whose values are scalars/arrays only ->
+    // direct key-table validation shortcut.
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    for i in 0..12 {
+        b.key(format!("k{i:02}").as_bytes()).unwrap();
+        b.int(i).unwrap();
+    }
+    b.end_object().unwrap();
+    let doc = b.finish().unwrap();
+    let bytes = doc.encode_fhbin().unwrap();
+    assert_eq!(decode(&bytes).unwrap(), doc);
+
+    // Duplicate root key on the shortcut path is rejected.
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    for i in 0..12 {
+        b.key(format!("k{i:02}").as_bytes()).unwrap();
+        b.int(i).unwrap();
+    }
+    b.key(b"k05").unwrap();
+    b.int(99).unwrap();
+    b.end_object().unwrap();
+    let dup = b.finish().unwrap();
+    assert_eq!(
+        decode(&dup.encode_fhbin().unwrap()).unwrap_err().code(),
+        ErrorCode::DuplicateKey
+    );
+
+    // Long keys >16 bytes (hashed with first/last/middle chunks) round-trip
+    // and duplicates are still caught exactly.
+    let long_prefix = b"prefix_0123456789_";
+    let long_suffix = b"_000000000_suffix";
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    for i in 0..10 {
+        let k = format!(
+            "{}{:02}{}",
+            String::from_utf8_lossy(long_prefix),
+            i,
+            String::from_utf8_lossy(long_suffix)
+        );
+        b.key(k.as_bytes()).unwrap();
+        b.int(i).unwrap();
+    }
+    b.end_object().unwrap();
+    let long_doc = b.finish().unwrap();
+    let long_bytes = long_doc.encode_fhbin().unwrap();
+    assert_eq!(decode(&long_bytes).unwrap(), long_doc);
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    for i in 0..10 {
+        let k = format!(
+            "{}{:02}{}",
+            String::from_utf8_lossy(long_prefix),
+            i,
+            String::from_utf8_lossy(long_suffix)
+        );
+        b.key(k.as_bytes()).unwrap();
+        b.int(i).unwrap();
+    }
+    let dup_key = format!(
+        "{}{:02}{}",
+        String::from_utf8_lossy(long_prefix),
+        7,
+        String::from_utf8_lossy(long_suffix)
+    );
+    b.key(dup_key.as_bytes()).unwrap();
+    b.int(-1).unwrap();
+    b.end_object().unwrap();
+    let long_dup = b.finish().unwrap();
+    assert_eq!(
+        decode(&long_dup.encode_fhbin().unwrap())
+            .unwrap_err()
+            .code(),
+        ErrorCode::DuplicateKey
+    );
+
+    // Path 2: root wide object with a nested object key (keys.len > root
+    // child count) uses the node-based root validator.
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    for i in 0..10 {
+        b.key(format!("r{i:02}").as_bytes()).unwrap();
+        b.int(i).unwrap();
+    }
+    b.key(b"nested").unwrap();
+    b.begin_object().unwrap();
+    b.key(b"inner").unwrap();
+    b.int(7).unwrap();
+    b.end_object().unwrap();
+    b.end_object().unwrap();
+    let nested_doc = b.finish().unwrap();
+    let nested_bytes = nested_doc.encode_fhbin().unwrap();
+    assert_eq!(decode(&nested_bytes).unwrap(), nested_doc);
+
+    // Path 3: nested wide object inside a root array uses the general scan.
+    let mut b = DocBuilder::new();
+    b.begin_array().unwrap();
+    b.begin_object().unwrap();
+    for i in 0..12 {
+        b.key(format!("n{i:02}").as_bytes()).unwrap();
+        b.int(i).unwrap();
+    }
+    b.end_object().unwrap();
+    b.end_array().unwrap();
+    let array_doc = b.finish().unwrap();
+    let array_bytes = array_doc.encode_fhbin().unwrap();
+    assert_eq!(decode(&array_bytes).unwrap(), array_doc);
+
+    let mut b = DocBuilder::new();
+    b.begin_array().unwrap();
+    b.begin_object().unwrap();
+    for i in 0..12 {
+        b.key(format!("n{i:02}").as_bytes()).unwrap();
+        b.int(i).unwrap();
+    }
+    b.key(b"n03").unwrap();
+    b.int(99).unwrap();
+    b.end_object().unwrap();
+    b.end_array().unwrap();
+    let array_dup = b.finish().unwrap();
+    assert_eq!(
+        decode(&array_dup.encode_fhbin().unwrap())
+            .unwrap_err()
+            .code(),
+        ErrorCode::DuplicateKey
+    );
+}

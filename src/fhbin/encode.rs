@@ -253,7 +253,7 @@ fn write_member_key<'a>(
         }
     } else {
         encode_varint(key.len() as u64, out);
-        out.extend_from_slice(key);
+        append_bytes(out, key);
     }
     Ok(())
 }
@@ -302,7 +302,20 @@ fn write_scalar_record(
 }
 
 pub(crate) fn encode_new(view: View<'_>, root: NodeId) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(view.nodes.len().saturating_mul(16).saturating_add(64));
+    // Size the output buffer from both node-count and available byte payload
+    // so string-heavy documents and wide inline-key objects do not reallocate
+    // mid-encode. `aux` is the copied payload when a borrowed source is mixed
+    // in; when empty, `primary` is the owned/decoded byte payload.
+    let node_est = view.nodes.len().saturating_mul(16).saturating_add(64);
+    let data_len = if view.aux.is_empty() {
+        view.primary.len()
+    } else {
+        view.aux.len()
+    };
+    let data_est = data_len
+        .saturating_add(view.nodes.len().saturating_mul(4))
+        .saturating_add(64);
+    let mut out = Vec::with_capacity(node_est.max(data_est));
     encode_inner(view, root, &mut out)?;
     Ok(out)
 }
@@ -314,6 +327,115 @@ pub(crate) fn encode_into(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Re
         out.clear();
     }
     res
+}
+
+/// Appends a variable-length byte slice without going through
+/// `Vec::append_elements`/`memcpy` call overhead on short segments. Fixed-size
+/// chunk stores are inlined inside this single helper, keeping code size small.
+#[inline(never)]
+fn append_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    macro_rules! arm {
+        ($n:literal, $src:expr) => {{
+            let mut a = [0u8; $n];
+            a.copy_from_slice($src);
+            out.extend_from_slice(&a);
+        }};
+    }
+    let len = bytes.len();
+    if len <= 16 {
+        match len {
+            0 => {}
+            1 => arm!(1, bytes),
+            2 => arm!(2, bytes),
+            3 => arm!(3, bytes),
+            4 => arm!(4, bytes),
+            5 => arm!(5, bytes),
+            6 => arm!(6, bytes),
+            7 => arm!(7, bytes),
+            8 => arm!(8, bytes),
+            9 => arm!(9, bytes),
+            10 => arm!(10, bytes),
+            11 => arm!(11, bytes),
+            12 => arm!(12, bytes),
+            13 => arm!(13, bytes),
+            14 => arm!(14, bytes),
+            15 => arm!(15, bytes),
+            _ => arm!(16, bytes),
+        }
+        return;
+    }
+    let mut chunks = bytes.chunks_exact(16);
+    for c in &mut chunks {
+        let a: [u8; 16] = c.try_into().unwrap();
+        out.extend_from_slice(&a);
+    }
+    let rem = chunks.remainder();
+    match rem.len() {
+        0 => {}
+        1 => arm!(1, rem),
+        2 => arm!(2, rem),
+        3 => arm!(3, rem),
+        4 => arm!(4, rem),
+        5 => arm!(5, rem),
+        6 => arm!(6, rem),
+        7 => arm!(7, rem),
+        8 => arm!(8, rem),
+        9 => arm!(9, rem),
+        10 => arm!(10, rem),
+        11 => arm!(11, rem),
+        12 => arm!(12, rem),
+        13 => arm!(13, rem),
+        14 => arm!(14, rem),
+        _ => arm!(15, rem),
+    }
+}
+
+macro_rules! write_scalar_child {
+    ($view:expr, $child:expr, $ctag:expr, $idx:expr, $out:expr) => {{
+        let child = $child;
+        match $ctag {
+            0 => $out.push(0x00),
+            1 => $out.push(if child.data != 0 { 0x02 } else { 0x01 }),
+            2 => write_int_fast(child.data as i64, $out),
+            3 => {
+                let mut buf = [0u8; 9];
+                buf[0] = 0x04;
+                buf[1..9].copy_from_slice(&child.data.to_le_bytes());
+                $out.extend_from_slice(&buf);
+            }
+            4 | 5 => {
+                let off = child.off() as usize;
+                let len = child.len() as usize;
+                let end_off = off
+                    .checked_add(len)
+                    .ok_or(Error::new(ErrorCode::InvalidStructure, $idx as u32))?;
+                let buf: &[u8] = if child.flags & crate::node::DATA_AUX != 0 {
+                    $view.aux
+                } else {
+                    $view.primary
+                };
+                let bytes = buf
+                    .get(off..end_off)
+                    .ok_or(Error::new(ErrorCode::InvalidStructure, $idx as u32))?;
+                if $ctag == 4 {
+                    if child.flags & TEXT_VALIDATED == 0 && core::str::from_utf8(bytes).is_err() {
+                        return Err(Error::new(ErrorCode::InvalidUtf8, $idx as u32));
+                    }
+                    $out.push(0x05);
+                } else {
+                    $out.push(0x06);
+                }
+                let len = bytes.len();
+                if len < 0x80 {
+                    $out.push(len as u8);
+                } else {
+                    encode_varint(len as u64, $out);
+                }
+                append_bytes($out, bytes);
+            }
+            _ => return Err(Error::new(ErrorCode::InvalidStructure, $idx as u32)),
+        }
+    }};
 }
 
 fn encode_inner(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
@@ -399,64 +521,53 @@ fn encode_inner(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
                     let mut remaining = cc;
                     let mut crel = rel + 1;
                     if is_object {
-                        while remaining > 0 && crel < src_nodes.len() {
-                            let next_idx = start + crel;
-                            let child = src_nodes[crel];
-                            let ctag = child.tag;
-                            if ctag >= 6 {
-                                break;
-                            }
-                            write_member_key(view, child, next_idx, &mut dict, out)?;
-                            match ctag {
-                                0 => out.push(0x00),
-                                1 => out.push(if child.data != 0 { 0x02 } else { 0x01 }),
-                                2 => write_int_fast(child.data as i64, out),
-                                3 => {
-                                    out.push(0x04);
-                                    out.extend_from_slice(&child.data.to_le_bytes());
+                        if let Some(d) = dict.as_mut() {
+                            while remaining > 0 && crel < src_nodes.len() {
+                                let next_idx = start + crel;
+                                let child = src_nodes[crel];
+                                let ctag = child.tag;
+                                if ctag >= 6 {
+                                    break;
                                 }
-                                4 | 5 => {
-                                    let off = child.off() as usize;
-                                    let len = child.len() as usize;
-                                    let end_off = match off.checked_add(len) {
-                                        Some(v) => v,
-                                        None => {
-                                            return Err(Error::new(
-                                                ErrorCode::InvalidStructure,
-                                                next_idx as u32,
-                                            ))
-                                        }
-                                    };
-                                    let buf: &[u8] = if child.flags & crate::node::DATA_AUX != 0 {
-                                        view.aux
-                                    } else {
-                                        view.primary
-                                    };
-                                    let bytes = buf.get(off..end_off).ok_or(Error::new(
-                                        ErrorCode::InvalidStructure,
-                                        next_idx as u32,
-                                    ))?;
-                                    if ctag == 4 {
-                                        if child.flags & TEXT_VALIDATED == 0
-                                            && core::str::from_utf8(bytes).is_err()
-                                        {
-                                            return Err(Error::new(
-                                                ErrorCode::InvalidUtf8,
-                                                next_idx as u32,
-                                            ));
-                                        }
-                                        out.push(0x05);
-                                    } else {
-                                        out.push(0x06);
-                                    }
-                                    encode_varint(len as u64, out);
-                                    out.extend_from_slice(bytes);
+                                let key = view.node_key_bytes(child).ok_or(Error::new(
+                                    ErrorCode::InvalidStructure,
+                                    next_idx as u32,
+                                ))?;
+                                let di = d.intern(key);
+                                if di < 0x80 {
+                                    out.push(di as u8);
+                                } else {
+                                    encode_varint(di as u64, out);
                                 }
-                                _ => break,
+                                write_scalar_child!(view, child, ctag, next_idx, out);
+                                remaining -= 1;
+                                crel += 1;
+                                consumed_extra += 1;
                             }
-                            remaining -= 1;
-                            crel += 1;
-                            consumed_extra += 1;
+                        } else {
+                            while remaining > 0 && crel < src_nodes.len() {
+                                let next_idx = start + crel;
+                                let child = src_nodes[crel];
+                                let ctag = child.tag;
+                                if ctag >= 6 {
+                                    break;
+                                }
+                                let key = view.node_key_bytes(child).ok_or(Error::new(
+                                    ErrorCode::InvalidStructure,
+                                    next_idx as u32,
+                                ))?;
+                                let klen = key.len();
+                                if klen < 0x80 {
+                                    out.push(klen as u8);
+                                } else {
+                                    encode_varint(klen as u64, out);
+                                }
+                                append_bytes(out, key);
+                                write_scalar_child!(view, child, ctag, next_idx, out);
+                                remaining -= 1;
+                                crel += 1;
+                                consumed_extra += 1;
+                            }
                         }
                     } else {
                         while remaining > 0 && crel < src_nodes.len() {
@@ -466,53 +577,7 @@ fn encode_inner(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
                             if ctag >= 6 {
                                 break;
                             }
-                            match ctag {
-                                0 => out.push(0x00),
-                                1 => out.push(if child.data != 0 { 0x02 } else { 0x01 }),
-                                2 => write_int_fast(child.data as i64, out),
-                                3 => {
-                                    out.push(0x04);
-                                    out.extend_from_slice(&child.data.to_le_bytes());
-                                }
-                                4 | 5 => {
-                                    let off = child.off() as usize;
-                                    let len = child.len() as usize;
-                                    let end_off = match off.checked_add(len) {
-                                        Some(v) => v,
-                                        None => {
-                                            return Err(Error::new(
-                                                ErrorCode::InvalidStructure,
-                                                next_idx as u32,
-                                            ))
-                                        }
-                                    };
-                                    let buf: &[u8] = if child.flags & crate::node::DATA_AUX != 0 {
-                                        view.aux
-                                    } else {
-                                        view.primary
-                                    };
-                                    let bytes = buf.get(off..end_off).ok_or(Error::new(
-                                        ErrorCode::InvalidStructure,
-                                        next_idx as u32,
-                                    ))?;
-                                    if ctag == 4 {
-                                        if child.flags & TEXT_VALIDATED == 0
-                                            && core::str::from_utf8(bytes).is_err()
-                                        {
-                                            return Err(Error::new(
-                                                ErrorCode::InvalidUtf8,
-                                                next_idx as u32,
-                                            ));
-                                        }
-                                        out.push(0x05);
-                                    } else {
-                                        out.push(0x06);
-                                    }
-                                    encode_varint(len as u64, out);
-                                    out.extend_from_slice(bytes);
-                                }
-                                _ => break,
-                            }
+                            write_scalar_child!(view, child, ctag, next_idx, out);
                             remaining -= 1;
                             crel += 1;
                             consumed_extra += 1;

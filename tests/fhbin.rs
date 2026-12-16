@@ -715,3 +715,26 @@ fn ac01_dict_key_length_boundaries() {
     decoded.validate_strict().unwrap();
     assert_eq!(decoded.encode_fhbin().unwrap(), bytes);
 }
+
+#[test]
+fn ac01_small_root_object_depth_fallback() {
+    // Root object small node stream with nesting deeper than the fast stack
+    // limit must fall back to the general decoder.
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    b.key(b"deep").unwrap();
+    for _ in 0..20 {
+        b.begin_array().unwrap();
+    }
+    b.int(1).unwrap();
+    for _ in 0..20 {
+        b.end_array().unwrap();
+    }
+    b.end_object().unwrap();
+    let doc = b.finish().unwrap();
+    let bytes = doc.encode_fhbin().unwrap();
+    assert!(bytes.len() < 160);
+    let decoded = decode(&bytes).unwrap();
+    assert!(decoded == doc);
+    assert_eq!(decoded.encode_fhbin().unwrap(), bytes);
+}

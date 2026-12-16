@@ -211,7 +211,7 @@ pub struct DocMut {
 - `freeze(self) -> Doc<'static>`：直接把 `Store` 的 `nodes`/`keys`/`owned` 移入 `Doc` 的 `Store`，**无复制、无重排、无重新编码**；产出满足全部不变量。
 - 写入时把新字节追加到 `store.owned` 尾部；被删除/替换的旧字节暂留在缓冲中（占位垃圾），由显式 `DocMut::compact()`/`shrink_to_fit()` 在非热路径清理：按存活字节精确重建 `owned`、移除未引用键表项并重映射 `node.key`、收缩内部容量（设计约定：`take`/替换立即搬移节点，不留下不可达节点）。
 - 只读访问通过 `DocMut::as_doc(&self) -> DocView<'_>` 提供一个轻量借用视图：`DocView<'d>`/`NodeView<'d>` 借用 `&'d Store<'d>`（`Store<'static>` 协变缩短），对外暴露与 `Doc` 相同的只读方法（节点视图 `NodeView<'d>`、路径、索引等），与 `Doc` 共用同一套导航/比较/路径实现。
-- **构造/编辑快路径**：根对象插入标量、字节串或空数组且根键 bloom 判定不存在时，走专用追加路径（直接追加键/字节/节点并更新根计数与 bloom，跳过通用子树验证/递归写入/线性扫描）；其余对象与小对象仍走通用路径。bloom 位只增不减（删除只产生假阳性），无假阴性，碰撞时退回通用查重。
+- **构造/编辑快路径**：根对象插入标量、字节串或空数组且根键 bloom 判定不存在时，走专用追加路径（直接追加键/字节/节点并更新根计数与 bloom，跳过通用子树验证/递归写入/线性扫描）；其余对象与小对象仍走通用路径。bloom 位只增不减（删除只产生假阳性），无假阴性，碰撞时退回通用查重。`insert_text`/`insert_bytes`/`insert_int`/`insert_dec`/`insert_bool` 直接接受借用标量/文本/字节并走同一准备节点路径（`insert_prepared`），无需构造临时 `Value` 或 `String`；既有键 upsert、嵌套对象、类型错误与原子性语义与 `insert` 一致。
 
 编辑算法（详见 6.2）：
 
@@ -339,11 +339,12 @@ keyref    := (无 KEY_DICT) varint(len) suffix(len)
    - **键唯一性**：每个 Object 的成员键在容器内必须唯一。分档规则：成员数 ≤ 8 在解析时用长度掩码 + 命中后线性字节比较增量判重；> 8 在解析结束后用可复用开放寻址 `KeySet` 校验（槽位 64 位打包 `hash32 | node_id`，哈希命中后字节精确比较，O(m) 期望时间，不排序、不出现 O(m²)）；严格校验对 2..=32 成员用栈上两两比较、>32 复用同一 `KeySet`。重复则 `DuplicateKey`。
    - varint 必须最短形式（拒绝过长编码，保证同一逻辑值只有一种字节表示）。
    - 节点流结束位置必须恰为 `24 + node_len`，栈必须正好清空（单根、无孤儿、无截断）。
-   - **小根对象快路径**：根为 Object、内联键、无字典/附加段且节点流 ≤128 字节时，尝试在栈上（≤8 成员）直接解析仅含标量的成员；遇到嵌套容器/超 8 成员安全回退通用扫描，错误码与位置语义保持一致。
-   - **容量预估**：解析前 peek 根容器子节点数；节点表初始容量取 `max(基础估算, 根下界)` 并限制在 8M 条目内，超过后按已观测的字节/条目比在冷路径 `reserve_exact` 一次；键表在首次内联键或字典解析时按根对象成员数/字典条目数精确预留。大文档（如 64 MB 语料）解码分配次数 ≤3。
+   - **小根对象快路径**：根为 Object、内联键、无字典/附加段时：`node_len ≤64` 先用极紧凑栈数组（≤8 标量成员，约 200 B 栈帧）解析，命中嵌套容器/超限/错误则安全回退；`node_len ≤128` 使用带小帧栈的栈上解析器（≤32 节点、深度 ≤16）完整支持嵌套容器，仅在成功时构造精确大小 `Vec`，否则回退通用解码器以保持错误码/位置一致。`small` 语料解码分配为 2 次 / 328 B。
+   - **容量预估**：解析前 peek 根容器子节点数，并校验 `child_count ≤ 剩余节点流字节数`（畸形输入不会用不可能的子节点数触发超量预分配）；节点表初始容量取 `max(基础估算, 根下界)` 并限制在 8M 条目内，超过后按已观测的字节/条目比在冷路径 `reserve_exact` 一次；键表在首次内联键或字典解析时按根对象成员数/字典条目数精确预留。大文档（如 64 MB 语料）解码分配次数 ≤3。
+   - **宽根对象校验快捷路径**：`decode` 对无字典宽内联根对象在线索化：若整个键表恰好只含根对象的成员键（`keys.len() == root_child_count`），直接对键表做哈希判重（无节点遍历/键索引间接寻址）；否则按根对象节点校验或通用宽对象扫描校验。哈希为确定性 32 位混合哈希，哈希命中仍逐字节精确比较，保证正确性。
 5. **构造 `Doc`**：`nodes`、`keys` 移入 `Store`；借用解码把输入切片放入 `store.borrowed`（`owned` 为空），完成。
 
-分配预算（设计约定：≤ 4 次）：`nodes` 一次（增长时冷路径最多一次）、`keys` 至多一次、字典 `Vec` 至多一次、宽对象唯一性 `KeySet` 槽位至多一次；小根对象快路径为 2 次（nodes+keys）或 1 次（空对象）。不分配任何字符串副本。
+分配预算（设计约定：≤ 4 次）：`nodes` 一次（增长时冷路径最多一次）、`keys` 至多一次、字典 `Vec` 至多一次、宽对象唯一性 `KeySet` 槽位至多一次；小根对象快路径为 2 次（nodes+keys）或 1 次（空对象）。不分配任何字符串副本。畸形输入的可放大分配上界：初始预分配受输入节点流长度与 8M 节点上限共同约束（不可能的子节点数在 peek 阶段即忽略并交由主循环报错），增长仅按已观测字节/条目比在冷路径发生；`tests/alloc_count.rs` 对小输入声明巨大根子节点数的数组/对象验证分配 ≤4 KiB。当前不新增可配置内存配额公开 API（避免扩大 API 面）；若后续有严格租户内存预算需求，再通过独立 ADR 评估可选 `DecodeLimits` 路径。
 
 `decode_owned(Vec<u8>)`：同上流程，结束后将输入 `Vec` 移入 `store.owned`（`borrowed` 为空），偏移不变（偏移而非指针，见 3.4）。
 
@@ -421,6 +422,11 @@ impl DocMut {
     pub fn insert_at(&mut self, parent: NodeId, pos: usize, value: Value) -> Result<(), Error>;
     pub fn insert(&mut self, object: NodeId, key: &[u8], value: Value) -> Result<(), Error>;       // upsert
     pub fn insert_new(&mut self, object: NodeId, key: &[u8], value: Value) -> Result<(), Error>;   // 冲突报错不改容器
+    pub fn insert_text(&mut self, object: NodeId, key: &[u8], value: &str) -> Result<(), Error>;   // 借用写入，免 String 分配
+    pub fn insert_bytes(&mut self, object: NodeId, key: &[u8], value: &[u8]) -> Result<(), Error>;
+    pub fn insert_int(&mut self, object: NodeId, key: &[u8], value: i64) -> Result<(), Error>;
+    pub fn insert_dec(&mut self, object: NodeId, key: &[u8], value: f64) -> Result<(), Error>;
+    pub fn insert_bool(&mut self, object: NodeId, key: &[u8], value: bool) -> Result<(), Error>;
     pub fn remove(&mut self, parent: NodeId, pos: usize) -> Result<(), Error>;
     pub fn remove_key(&mut self, object: NodeId, key: &[u8]) -> Result<(), Error>;
     pub fn take(&mut self, parent: NodeId, pos: usize) -> Result<Value, Error>;
@@ -573,11 +579,11 @@ API 细节约定：
 
 基准已落地并可复现（`cargo bench`，固定语料，单线程，`--release`/bench profile：`lto="thin"`、`codegen-units=1`，7 次测量取中位数；完整环境、版本与结果见 `bench/results/latest.json` 与 `bench/results/baseline.json`，可读汇总见 `docs/BENCHMARK_REPORT.md`）。本机参考环境：Apple M5 Max / 128 GiB / macOS Darwin 27.0.0 / rustc 1.95.0。
 
-PRD 6.2 全部指标达到达标线（AC-08）：典型文档 FhBin 编码 **3.39 GB/s**（复用 3.46 GB/s；达标线 ≥1.0，目标 ≥2.0）；解码 **270.8 M nodes/s**、3.67 GB/s（达标线 ≥200 M nodes/s 且 ≥2.4 GB/s，目标 ≥250 M nodes/s）；8 成员键查找 ~8.7 ns、大对象索引查找 ~8.5 ns、顺序遍历 ~8,020 M nodes/s、子树跳过 ~0.25 ns、标量取值 ~0.24 ns、小数组随机访问 ~1.7 ns；`DocMut` 构造 **16.8 M 对象/s**、`DocBuilder` 新建 **17.0 M 对象/s**、复用 **35.8 M 对象/s**，全部达到目标。
+PRD 6.2 全部指标达到达标线（AC-08）：典型文档 FhBin 编码 **3.77 GB/s**（复用 3.76 GB/s；达标线 ≥1.0，目标 ≥2.0）；解码 **258.3 M nodes/s**、3.50 GB/s（达标线 ≥200 M nodes/s 且 ≥2.4 GB/s，目标 ≥250 M nodes/s）；8 成员键查找 ~8.5 ns、大对象索引查找 ~8.1 ns、顺序遍历 ~7,989 M nodes/s、子树跳过 ~0.25 ns、标量取值 ~0.25 ns、小数组随机访问 ~1.8 ns；`DocMut` 构造 **16.5 M 对象/s**、`DocBuilder` 新建 **16.6 M 对象/s**、复用 **35.2 M 对象/s**，全部达到目标。
 
-PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与进程，全部取三者最优数）：编码吞吐比中位 **1.148×**（达标 ≥0.90×，目标 ≥1.00×）、解码吞吐比中位 **3.448×**（达标 ≥1.50×，目标 ≥2.00×）；高键重复语料载荷为最优实现的 **0.270×**（减少 73.0%）；其余语料载荷比中位 **1.011**（达标 ≤1.05；`deep_nested` 2.178 为 v1 不引入内联短容器/小整数变体的已决取舍）；小文档编码/解码延迟加速 **1.498× / 1.600×**（目标均 ≥1.20×）。最弱项为 `wide_object` 编码 0.946×（仍达 ≥0.90× 达标线）与 `numeric_dense`/`strings` 编码约 1.0×。EiData 同进程对标详见 `docs/BENCHMARK_REPORT.md`：宽对象/字符串/数值/大规模编解码多数达到或超过 EiData，仅 `strings_1m`/`wide_10k` 解码约 0.90×、`small` 解码 0.842×、少量编码约 0.95× 仍略落后。
+PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与进程，全部取三者最优数）：编码吞吐比中位 **1.367×**（达标 ≥0.90×，目标 ≥1.00×）、解码吞吐比中位 **3.444×**（达标 ≥1.50×，目标 ≥2.00×）；高键重复语料载荷为最优实现的 **0.270×**（减少 73.0%）；其余语料载荷比中位 **1.011**（达标 ≤1.05；`deep_nested` 2.178 为 v1 不引入内联短容器/小整数变体的已决取舍）；小文档编码/解码延迟加速 **1.563× / 1.504×**（目标均 ≥1.20×）；最弱单个语料编码吞吐比仍 ≥1.035×。EiData 同进程对标详见 `docs/BENCHMARK_REPORT.md`：宽对象/字符串/数值/大规模编码多数达到或超过 EiData（`strings_1m` 1.17×、`wide_10k` 1.04×、`config_1m` 1.24×、`large_*` 1.23×~1.29×），`strings_1m`/`wide_10k` 解码 1.19×/1.23×、`small` 解码 1.18×（2 次/328 B）；仅 `large_8m`/`large_64m` 解码约 0.96×/0.98× 略落后。
 
-**分配约束**：访问热路径零分配（不构造临时 `Vec`/`String`/`Error` 的堆数据）；解码 ≤ 4 次（由 `tests/alloc_count.rs` 的计数分配器对典型文档、字典文档、8000 键宽对象与 >1M 节点大文档验证；实现按根节点 peeking 与观测字节/条目比预估初始容量，避免典型/大文档反复 realloc；宽对象唯一性校验复用开放寻址 `KeySet`）；编码的字典采样至多 48 个键的哈希（栈上完成，不分配），字典缓存命中使用短键内联比较避免 `bcmp` 调用；基准脚本自带分配计数验证；`bench/check_regression.py` 固化基线与回归门禁。
+**分配约束**：访问热路径零分配（不构造临时 `Vec`/`String`/`Error` 的堆数据）；解码 ≤ 4 次（由 `tests/alloc_count.rs` 的计数分配器对典型文档、字典文档、8000 键宽对象、>1M 节点大文档、小嵌套对象与畸形超大根计数验证）；实现按根节点 peeking 与观测字节/条目比预估初始容量，宽对象唯一性校验复用开放寻址 `KeySet`/根键表直查；编码按节点数与字节负载预估输出容量避免字符串密集/宽对象重分配，字典缓存命中使用短键内联比较避免 `bcmp` 调用，动态字节写入使用分块内联存储辅助函数；`bench/check_regression.py` 固化基线与回归门禁，CI 在无外部 EiData 仓库时显式跳过 EiData 段。
 
 ## 9. 测试与基准计划
 
@@ -585,7 +591,7 @@ PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与�
 
 - **单元测试**：每个模块内部的边界与算法测试（varint 极值/最短性、位域打包、路径解析、数值解析溢出与边界、哈希一致性）。
 - **属性/往返测试**：随机生成文档（各类型、深浅嵌套、宽对象、空容器、标量根、转义/非 UTF-8 键、非法 UTF-8 文本）→ encode → decode → 与原文等价；再编码字节完全一致（确定性）。equivalence 按 PRD 比较规则（含顺序无关/顺序相关）。
-- **畸形输入/模糊测试**：对合法编码做截断、位翻转、长度篡改、错误版本/标志、重复键、超深嵌套、越界偏移、非最短 varint、尾随数据；断言返回 `Err`、不 panic、无越界（可用 `cargo fuzz` 或自带变异器固定种子）。
+- **畸形输入/模糊测试**：对合法编码做截断、位翻转、长度篡改、错误版本/标志、重复键、超深嵌套、越界偏移、非最短 varint、尾随数据；断言返回 `Err`、不 panic、无越界（`tests/fhbin.rs` 与确定性种子 `tests/fuzz_smoke.rs` 覆盖随机字节/变异/结构化畸形）。`tests/golden.rs` 锁定 FhBin v1 内联与字典两种向量字节；`tests/alloc_count.rs` 覆盖小对象/宽对象/大文档/畸形分配预算。
 - **编辑/构造器测试**：每个编辑操作前后不变量（validate 全通过）、顺序、子树整体移除、失败不改变状态；`DocBuilder` 与 `DocMut` 构造同构文档结果一致（AC-06）；借出式写入的偏移正确性与 `source` 越界拒绝。
 - **性能基准**：固定语料（典型配置、大文档、宽对象、深层嵌套、数值密集、字符串密集）；`--release`、`lto="thin"`、`codegen-units=1`、单线程；多次取中位数结果写 `bench/results/latest.json`；对 4 个待补项先建基准再实现优化。
 - **分配测试**：访问热路径零分配、解码 ≤ 4 次分配、复用构造零新分配（可用计数分配器在测试构建中验证）。

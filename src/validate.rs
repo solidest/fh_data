@@ -1,6 +1,8 @@
 use crate::doc::View;
 use crate::error::{Error, ErrorCode, Result};
-use crate::node::{Node, ValueTag, DATA_AUX, KEY_AUX, NO_KEY, RESERVED_FLAGS, TEXT_VALIDATED};
+use crate::node::{
+    KeyRef, Node, ValueTag, DATA_AUX, KEY_AUX, NO_KEY, RESERVED_FLAGS, TEXT_VALIDATED,
+};
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -201,7 +203,7 @@ fn validate_text_utf8(view: &View<'_>) -> Result<()> {
 }
 
 #[inline]
-fn fnv_key(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv_key(bytes: &[u8]) -> u64 {
     // Fast deterministic 64-bit key hash (not part of any serialized format).
     let mut h: u64 = 0x9e3779b97f4a7c15 ^ (bytes.len() as u64);
     let mut chunks = bytes.chunks_exact(8);
@@ -248,10 +250,14 @@ impl KeySet {
             .next_power_of_two()
             .max(8);
         if self.slots.len() < cap {
-            self.slots.resize(cap, u64::MAX);
+            let extra = cap - self.slots.len();
+            self.slots.resize(self.slots.len() + extra, u64::MAX);
+        } else {
+            self.slots[..cap].fill(u64::MAX);
         }
+        // `resize` on a grown Vec fills the new slots once; when it had to
+        // reallocate it may leave exactly `cap` slots initialized.
         self.mask = cap - 1;
-        self.slots[..cap].fill(u64::MAX);
     }
 
     #[inline]
@@ -336,10 +342,263 @@ pub(crate) fn validate_object_keys_unique(view: &View<'_>) -> Result<()> {
     validate_objects_unique(view, 2)
 }
 
-/// Checks key uniqueness only for wide objects (child_count > 8). Used by the
-/// decoder because small objects are checked incrementally while parsing.
-pub(crate) fn validate_wide_object_keys_unique(view: &View<'_>) -> Result<()> {
-    validate_objects_unique(view, 9)
+/// Fast deterministic 32-bit key hash for validation. Collisions are always
+/// resolved by exact byte comparison, so this only affects probe counts.
+#[inline(always)]
+fn fast_key_hash32(bytes: &[u8]) -> u32 {
+    let len = bytes.len();
+    let mut h = 0x9e3779b97f4a7c15u64 ^ (len as u64);
+    if len == 8 {
+        let v = u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]);
+        h ^= v;
+    } else if len > 8 {
+        let first = u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]);
+        let last = u64::from_le_bytes([
+            bytes[len - 8],
+            bytes[len - 7],
+            bytes[len - 6],
+            bytes[len - 5],
+            bytes[len - 4],
+            bytes[len - 3],
+            bytes[len - 2],
+            bytes[len - 1],
+        ]);
+        h ^= first ^ last.rotate_left(27);
+        if len > 16 {
+            let mut i = 8usize;
+            while i + 8 <= len - 8 {
+                let v = u64::from_le_bytes([
+                    bytes[i],
+                    bytes[i + 1],
+                    bytes[i + 2],
+                    bytes[i + 3],
+                    bytes[i + 4],
+                    bytes[i + 5],
+                    bytes[i + 6],
+                    bytes[i + 7],
+                ]);
+                h = (h ^ v).wrapping_mul(0x94d049bb133111eb);
+                i += 8;
+            }
+        }
+    } else if len >= 4 {
+        let first = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+        let last = u32::from_le_bytes([
+            bytes[len - 4],
+            bytes[len - 3],
+            bytes[len - 2],
+            bytes[len - 1],
+        ]) as u64;
+        h ^= first | (last << 32);
+    } else if len > 0 {
+        h ^= match len {
+            1 => bytes[0] as u64,
+            2 => u16::from_le_bytes([bytes[0], bytes[1]]) as u64,
+            _ => (bytes[0] as u64) | ((bytes[1] as u64) << 8) | ((bytes[2] as u64) << 16),
+        };
+    }
+    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+    h ^= h >> 32;
+    h = h.wrapping_mul(0x94d049bb133111eb);
+    (h ^ (h >> 32)) as u32
+}
+
+/// Decoder fast path for wide object key uniqueness. Decoded keys always live
+/// in `view.primary` (inline or dictionary segment), so keys are read directly
+/// from the key table while stepping the node table with raw tags.
+pub(crate) fn validate_decoded_wide_object_keys_unique(view: &View<'_>) -> Result<()> {
+    let nodes = view.nodes;
+    for (i, &node) in nodes.iter().enumerate() {
+        if node.tag != ValueTag::Object as u8 {
+            continue;
+        }
+        let m = node.data as u32;
+        if m < 9 {
+            continue;
+        }
+        validate_decoded_wide_object_at(view, i, m)?;
+    }
+    Ok(())
+}
+
+/// Root-object-only shortcut for documents whose entire key table belongs to
+/// the root wide inline object (`keys.len() == root_child_count`): validates
+/// the key table directly with no node traversal or key-index indirection.
+pub(crate) fn validate_decoded_root_key_refs_unique(keys: &[KeyRef], primary: &[u8]) -> Result<()> {
+    let m = keys.len();
+    if m <= 8 {
+        return Ok(());
+    }
+    let mut slots: Vec<u64> = Vec::new();
+    if m <= 32 {
+        let mut key_slices = [&[][..]; 32];
+        for (slot, kr) in key_slices.iter_mut().zip(keys.iter()) {
+            let off = kr.off as usize;
+            let len = kr.len as usize;
+            let Some(end) = off.checked_add(len) else {
+                return Err(Error::new(ErrorCode::InvalidStructure, 0));
+            };
+            let Some(k) = primary.get(off..end) else {
+                return Err(Error::new(ErrorCode::InvalidStructure, 0));
+            };
+            *slot = k;
+        }
+        for a in 0..m {
+            let ka = key_slices[a];
+            for &kb in &key_slices[a + 1..m] {
+                if ka.len() == kb.len() && ka == kb {
+                    return Err(Error::new(ErrorCode::DuplicateKey, 0));
+                }
+            }
+        }
+        return Ok(());
+    }
+    let cap = m
+        .saturating_mul(3)
+        .saturating_div(2)
+        .next_power_of_two()
+        .max(8);
+    slots.resize(cap, 0u64);
+    let mask = cap - 1;
+    let table = &mut slots[..cap];
+    for (key_idx, kr) in keys.iter().enumerate() {
+        let off = kr.off as usize;
+        let len = kr.len as usize;
+        let Some(end) = off.checked_add(len) else {
+            return Err(Error::new(ErrorCode::InvalidStructure, 0));
+        };
+        let Some(key) = primary.get(off..end) else {
+            return Err(Error::new(ErrorCode::InvalidStructure, 0));
+        };
+        let hash = fast_key_hash32(key);
+        let mut probe = (hash as usize) & mask;
+        loop {
+            let slot = table[probe];
+            if slot == 0 {
+                table[probe] = ((hash as u64) << 32) | (key_idx as u64 + 1);
+                break;
+            }
+            if ((slot >> 32) as u32) == hash {
+                let existing = slot as u32 - 1;
+                let ekr = keys[existing as usize];
+                let eoff = ekr.off as usize;
+                let elen = ekr.len as usize;
+                let Some(eend) = eoff.checked_add(elen) else {
+                    return Err(Error::new(ErrorCode::InvalidStructure, 0));
+                };
+                let Some(ek) = primary.get(eoff..eend) else {
+                    return Err(Error::new(ErrorCode::InvalidStructure, 0));
+                };
+                if ek.len() == key.len() && ek == key {
+                    return Err(Error::new(ErrorCode::DuplicateKey, 0));
+                }
+            }
+            probe = (probe + 1) & mask;
+        }
+    }
+    Ok(())
+}
+
+/// Root-object-only variant used when the decoder knows no nested wide
+/// objects exist, avoiding a full node-table scan.
+pub(crate) fn validate_decoded_root_wide_object_keys_unique(view: &View<'_>, m: u32) -> Result<()> {
+    validate_decoded_wide_object_at(view, 0, m)
+}
+
+#[inline]
+fn validate_decoded_wide_object_at(view: &View<'_>, i: usize, m: u32) -> Result<()> {
+    let nodes = view.nodes;
+    let keys = view.keys;
+    let primary = view.primary;
+    let mut slots: Vec<u64> = Vec::new();
+    if m <= 32 {
+        let mut indices = [0u32; 32];
+        let mut c = i + 1;
+        for slot in indices.iter_mut().take(m as usize) {
+            let Some(&nc) = nodes.get(c) else {
+                return Err(Error::new(ErrorCode::InvalidStructure, c as u32));
+            };
+            *slot = nc.key;
+            let step = if nc.tag >= ValueTag::Array as u8 {
+                (nc.data >> 32) as usize
+            } else {
+                1
+            };
+            c = c.saturating_add(step);
+        }
+        for a in 0..m as usize {
+            let Some(ka) = key_bytes_decoded(keys, primary, indices[a]) else {
+                return Err(Error::new(ErrorCode::InvalidStructure, i as u32));
+            };
+            for &bi in &indices[a + 1..m as usize] {
+                let Some(kb) = key_bytes_decoded(keys, primary, bi) else {
+                    return Err(Error::new(ErrorCode::InvalidStructure, i as u32));
+                };
+                if ka.len() == kb.len() && ka == kb {
+                    return Err(Error::new(ErrorCode::DuplicateKey, i as u32));
+                }
+            }
+        }
+        return Ok(());
+    }
+    let cap = (m as usize)
+        .saturating_mul(3)
+        .saturating_div(2)
+        .next_power_of_two()
+        .max(8);
+    if slots.len() < cap {
+        slots.resize(cap, 0u64);
+    }
+    let mask = cap - 1;
+    let table = &mut slots[..cap];
+    let mut c = i + 1;
+    for _ in 0..m {
+        let Some(&nc) = nodes.get(c) else {
+            return Err(Error::new(ErrorCode::InvalidStructure, c as u32));
+        };
+        let kidx = nc.key;
+        let Some(key) = key_bytes_decoded(keys, primary, kidx) else {
+            return Err(Error::new(ErrorCode::InvalidStructure, i as u32));
+        };
+        let hash = fast_key_hash32(key);
+        let mut probe = (hash as usize) & mask;
+        loop {
+            let slot = table[probe];
+            if slot == 0 {
+                table[probe] = ((hash as u64) << 32) | (kidx as u64 + 1);
+                break;
+            }
+            if ((slot >> 32) as u32) == hash {
+                let existing = slot as u32 - 1;
+                let Some(ek) = key_bytes_decoded(keys, primary, existing) else {
+                    return Err(Error::new(ErrorCode::InvalidStructure, i as u32));
+                };
+                if ek.len() == key.len() && ek == key {
+                    return Err(Error::new(ErrorCode::DuplicateKey, i as u32));
+                }
+            }
+            probe = (probe + 1) & mask;
+        }
+        let step = if nc.tag >= ValueTag::Array as u8 {
+            (nc.data >> 32) as usize
+        } else {
+            1
+        };
+        c = c.saturating_add(step);
+    }
+    Ok(())
+}
+
+#[inline]
+fn key_bytes_decoded<'a>(keys: &[KeyRef], primary: &'a [u8], key_idx: u32) -> Option<&'a [u8]> {
+    let kr = *keys.get(key_idx as usize)?;
+    let off = kr.off as usize;
+    let len = kr.len as usize;
+    primary.get(off..off.checked_add(len)?)
 }
 
 #[cfg(test)]

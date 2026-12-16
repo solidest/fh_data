@@ -706,3 +706,98 @@ fn ac05_compact_and_shrink_to_fit() {
     d.shrink_to_fit();
     assert_eq!(d.encode_fhbin().unwrap(), enc);
 }
+
+#[test]
+fn ac05_borrowed_scalar_insert_helpers() {
+    let mut m = DocMut::empty_object();
+    m.insert_int(0, b"id", 42).unwrap();
+    m.insert_bool(0, b"active", true).unwrap();
+    m.insert_dec(0, b"value", 3.5).unwrap();
+    m.insert_text(0, b"name", "device-000001").unwrap();
+    m.insert_bytes(0, b"raw", &[0, 255]).unwrap();
+    m.insert_text(0, b"empty_text", "").unwrap();
+    m.insert_bytes(0, b"empty_bin", &[]).unwrap();
+    {
+        let root = m.as_doc().root();
+        assert_eq!(root.get_key(b"id").unwrap().as_i64(), Some(42));
+        assert_eq!(root.get_key(b"active").unwrap().as_bool(), Some(true));
+        assert_eq!(root.get_key(b"value").unwrap().as_f64(), Some(3.5));
+        assert_eq!(
+            root.get_key(b"name").unwrap().as_str().unwrap(),
+            "device-000001"
+        );
+        assert_eq!(
+            root.get_key(b"raw").unwrap().as_bytes(),
+            Some(&[0u8, 255][..])
+        );
+        assert_eq!(root.get_key(b"empty_text").unwrap().as_str().unwrap(), "");
+        assert_eq!(
+            root.get_key(b"empty_bin").unwrap().as_bytes(),
+            Some(&[][..])
+        );
+    }
+    let order: Vec<Vec<u8>> = m
+        .as_doc()
+        .root()
+        .entries()
+        .map(|(k, _)| k.to_vec())
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            b"id".to_vec(),
+            b"active".to_vec(),
+            b"value".to_vec(),
+            b"name".to_vec(),
+            b"raw".to_vec(),
+            b"empty_text".to_vec(),
+            b"empty_bin".to_vec(),
+        ]
+    );
+
+    // Upsert keeps position and replaces a value of a different subtree shape.
+    m.insert(0, b"child", Value::Object(Vec::new())).unwrap();
+    let child_id = m.as_doc().root().get_key(b"child").unwrap().id();
+    m.insert_text(child_id, b"k", "nested text").unwrap();
+    m.insert_int(child_id, b"n", -7).unwrap();
+    m.insert_dec(0, b"value", 9.25).unwrap();
+    m.insert(
+        0,
+        b"shaped",
+        Value::Array(vec![Value::Int(1), Value::Int(2)]),
+    )
+    .unwrap();
+    m.insert_text(0, b"shaped", "collapsed").unwrap();
+    m.insert(0, b"arr", Value::Array(Vec::new())).unwrap();
+    let arr_id = m.as_doc().root().get_key(b"arr").unwrap().id();
+    {
+        let root = m.as_doc().root();
+        assert_eq!(root.get_key(b"value").unwrap().as_f64(), Some(9.25));
+        assert_eq!(
+            root.get_key(b"value")
+                .unwrap()
+                .as_f64()
+                .map(|v| v.to_bits()),
+            Some(9.25f64.to_bits())
+        );
+        let child = root.get_key(b"child").unwrap();
+        assert_eq!(
+            child.get_key(b"k").unwrap().as_str().unwrap(),
+            "nested text"
+        );
+        assert_eq!(child.get_key(b"n").unwrap().as_i64(), Some(-7));
+        assert_eq!(
+            root.get_key(b"shaped").unwrap().as_str().unwrap(),
+            "collapsed"
+        );
+    }
+    m.as_doc().validate().unwrap();
+
+    // Type mismatch is reported without changing the document.
+    let before = m.as_doc().encode_fhbin().unwrap();
+    assert_eq!(
+        m.insert_int(arr_id, b"x", 1).unwrap_err().code(),
+        ErrorCode::TypeMismatch
+    );
+    assert_eq!(m.as_doc().encode_fhbin().unwrap(), before);
+}

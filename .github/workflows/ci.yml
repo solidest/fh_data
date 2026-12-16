@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Build examples
+        run: cargo build --examples
+      - name: Tests (default)
+        run: cargo test --no-fail-fast
+      - name: Tests (serde feature)
+        run: cargo test --features serde --no-fail-fast
+      - name: Tests (no default features)
+        run: cargo test --no-default-features --no-fail-fast
+      - name: Tests (release + serde)
+        run: cargo test --release --features serde --no-fail-fast
+
+  bench-gate:
+    # The full EiData comparison requires an external checkout
+    # (bench/eidata_compare/Cargo.toml path dependency), which is not present
+    # in hosted CI. This job validates the committed benchmark artifacts and
+    # PRD 6.2/6.3 targets deterministically; local/self-hosted benchmark runs
+    # should regenerate results and run the gate without --skip-eidata.
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Benchmark artifact gate (EiData skipped: external checkout unavailable)
+        run: |
+          echo "SKIP EiData comparison: external EiData repository is not available in hosted CI."
+          python3 bench/check_regression.py --skip-eidata
