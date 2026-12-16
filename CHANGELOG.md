@@ -23,7 +23,7 @@ All notable changes to `fh_data` are documented here.
   `tests/format_msgpack.rs`, `tests/format_fuzz.rs`) and independent format benchmark
   (`benches/formats_bench.rs` → `bench/results/formats_latest.json`, report in
   `docs/FORMAT_BENCHMARK_REPORT.md`).
-- `key_borrowed` internal builder helper for zero-copy map keys; `rust-version = "1.83"`.
+- `key_borrowed` internal builder helper for zero-copy map keys; `rust-version = "1.85"`.
 
 ### Changed
 

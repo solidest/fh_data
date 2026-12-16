@@ -347,7 +347,7 @@ impl Doc<'_> {
 3. **TOML 日期时间**：统一映射为规范化 RFC 3339 文本 `Text`（如 `1979-05-27 07:32:00Z` → `1979-05-27T07:32:00Z`、小数秒去除尾随零）；反向写出按普通 TOML 字符串输出，不可逆；不提供来源/类型辅助接口。
 4. **TOML 解析实现**：使用 `toml` 0.8（启用 `preserve_order` 保持表键顺序与 `unbounded` 解除默认 80 层限制）；自有词法预扫描按 128 容器上限精确校验数组/内联表/点号键/表头深度（含字符串、字面量字符串、注释跳过），超限返回 `DepthLimit`；深度 >16 的文档在专用 16 MiB 栈线程中解析，避免 `toml` 内部递归在调用方小栈（如 2 MiB 测试线程）上溢出。TOML 保持 owned 文档，作为基线性能记录（不作为零拷贝或核心性能达标线）。
 5. **MessagePack 实现**：自有严格解码/确定性编码实现（不依赖 serde 中间表示），`from_msgpack` 对 `str`/`bin`/map 键零拷贝引用输入；`from_msgpack_owned` 直接移动输入 `Vec<u8>` 为主缓冲不复制；编码整数按最短 tag、`Dec` 固定 `float64`（`0xcb`，位型保留），对象顺序保持；对象键合法 UTF-8 编码为 `str`、非法 UTF-8 编码为 `bin` 保持字节语义；`ext` 保持 `UnsupportedType`，不静默丢弃类型信息；时间戳等扩展后续按需求扩展。
-6. **依赖选型与 MSRV**：`serde`/`serde_json`/`rmp-serde`/`toml` 版本与 feature 见 `Cargo.toml`；`rust-version = "1.83"`（核心 `const` 数值转位 API 约束；高于 `serde_json` 1.71 与 `toml` 1.66 的 MSRV）。`serde_json` / `rmp-serde` 按 PRD feature 依赖约定保留声明，JSON/MessagePack 解析编码由本库自有实现提供以精确控制严格语法、错误码、零拷贝与确定性；TOML 通过 `toml` crate 解析、由自有确定性写出器生成。`default-features = false` 时依赖树仅含 `fh_data` 本身。
+6. **依赖选型与 MSRV**：`serde`/`serde_json`/`rmp-serde`/`toml` 版本与 feature 见 `Cargo.toml`；`rust-version = "1.85"`（受默认 feature 依赖 `rmp-serde`/`rmpv` 1.85 MSRV 与核心 `const` 数值转位 API 1.83 约束；高于 `serde_json` 1.71 与 `toml` 1.66）。`serde_json` / `rmp-serde` 按 PRD feature 依赖约定保留声明，JSON/MessagePack 解析编码由本库自有实现提供以精确控制严格语法、错误码、零拷贝与确定性；TOML 通过 `toml` crate 解析、由自有确定性写出器生成。`default-features = false` 时依赖树仅含 `fh_data` 本身。
 7. **错误与 I/O**：新增 `UnsupportedType`、`UnsupportedValue`、`InvalidKeyType`、`ValueOutOfRange`、`InvalidSyntax` 已记录于 `docs/ERROR_CODES.md`；`write_json` / `write_msgpack` 的底层 `io::Write` 失败映射为 `InvalidOperation`，写出前先完成文档校验避免部分输出。
 
 *升级方案结束。实施过程中若发现与 PRD/DESIGN 不一致，以 PRD 需求为准并同步修订本文档与 DESIGN。*
