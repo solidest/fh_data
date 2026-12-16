@@ -157,7 +157,7 @@ fn structured_malformed_streams_rejected() {
     assert!(decode(&trailing).is_err());
 
     // Two roots / orphan second node.
-    let two_roots = raw_fhbin(0, &[0x08, 0x00, 0x00], &[], &[]);
+    let two_roots = raw_fhbin(0, &[0x39, 0x00], &[], &[]);
     assert!(decode(&two_roots).is_err());
 
     // Truncated Dec payload.
@@ -167,7 +167,7 @@ fn structured_malformed_streams_rejected() {
         ErrorCode::UnexpectedEof
     );
 
-    // Object member without a valid inline key length.
-    let missing_key = raw_fhbin(0, &[0x08, 0x01, 0x05, b'a'], &[], &[]);
+    // Object member without a valid inline key length (short object, 1 member).
+    let missing_key = raw_fhbin(0, &[0x3A, 0x05, b'a'], &[], &[]);
     assert!(decode(&missing_key).is_err());
 }

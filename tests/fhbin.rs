@@ -219,9 +219,9 @@ fn ac01_key_dictionary_adaptation() {
     let small = b.finish().unwrap();
     let small_bytes = small.encode_fhbin().unwrap();
     assert_eq!(small_bytes[5] & 1, 0);
-    assert_eq!(&small_bytes[6..24], &small_bytes[6..24]);
-    let dict_len = u32::from_le_bytes(small_bytes[16..20].try_into().unwrap());
-    assert_eq!(dict_len, 0);
+    let small_node_len = u32::from_le_bytes(small_bytes[6..10].try_into().unwrap()) as usize;
+    assert_eq!(small_bytes.len(), 10 + small_node_len);
+    assert_eq!(&small_bytes[0..6], &[b'F', b'H', b'B', b'2', 2, 0]);
 
     // >128 nodes with repeated member keys: dictionary enabled.
     let mut b = DocBuilder::new();
@@ -240,7 +240,7 @@ fn ac01_key_dictionary_adaptation() {
     let repeated = b.finish().unwrap();
     let repeated_bytes = repeated.encode_fhbin().unwrap();
     assert_eq!(repeated_bytes[5] & 1, 1, "expected dictionary flag");
-    let dict_len = u32::from_le_bytes(repeated_bytes[16..20].try_into().unwrap());
+    let dict_len = u32::from_le_bytes(repeated_bytes[10..14].try_into().unwrap());
     assert!(dict_len > 0);
     let decoded = decode(&repeated_bytes).unwrap();
     assert!(decoded == repeated);
@@ -259,10 +259,6 @@ fn ac01_key_dictionary_adaptation() {
     let unique = b.finish().unwrap();
     let unique_bytes = unique.encode_fhbin().unwrap();
     assert_eq!(unique_bytes[5] & 1, 0, "distinct keys should be inline");
-    assert_eq!(
-        u32::from_le_bytes(unique_bytes[16..20].try_into().unwrap()),
-        0
-    );
     let decoded = decode(&unique_bytes).unwrap();
     assert!(decoded == unique);
 }
@@ -289,7 +285,7 @@ fn ac02_header_validation() {
     assert_eq!(decode(&b).unwrap_err().code(), ErrorCode::InvalidHeader);
 
     let mut b = valid.clone();
-    b[4] = 2;
+    b[4] = 1;
     assert_eq!(
         decode(&b).unwrap_err().code(),
         ErrorCode::UnsupportedVersion
@@ -301,37 +297,41 @@ fn ac02_header_validation() {
         assert_eq!(decode(&b).unwrap_err().code(), ErrorCode::InvalidHeader);
     }
 
-    let mut b = valid.clone();
-    b[6] = 1;
-    assert_eq!(decode(&b).unwrap_err().code(), ErrorCode::InvalidHeader);
+    // Short input is rejected as truncated before header fields are read.
+    for cut in 0..10 {
+        assert_eq!(
+            decode(&valid[..cut]).unwrap_err().code(),
+            ErrorCode::Truncated
+        );
+    }
 
-    // total_len != input.len()
+    // Declared node length exceeds input.
     let mut b = valid.clone();
-    let total = u32::from_le_bytes(b[8..12].try_into().unwrap());
-    b[8..12].copy_from_slice(&(total + 1).to_le_bytes());
+    let node_len = u32::from_le_bytes(b[6..10].try_into().unwrap());
+    b[6..10].copy_from_slice(&(node_len + 1).to_le_bytes());
     assert!(decode(&b).is_err());
 
+    // Trailing data after a complete document.
     let mut b = valid.clone();
     b.push(0);
+    assert_eq!(decode(&b).unwrap_err().code(), ErrorCode::InvalidStructure);
+
+    // Huge declared node length fails without huge allocation.
+    let mut b = vec![0u8; 10];
+    b[..4].copy_from_slice(b"FHB2");
+    b[4] = 2;
+    b[6..10].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(decode(&b).is_err());
 
-    // Declared total exceeds actual: must fail without huge allocation.
-    let mut b = vec![0u8; 24];
-    b[..4].copy_from_slice(b"FHB1");
-    b[4] = 1;
-    b[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
-    b[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(decode(&b).is_err());
-
-    // Flags inconsistent with lengths.
+    // Flags inconsistent with absent/zero length fields.
     let node = [0x00u8];
-    let mut b = raw_fhbin(0x01, &node, &[], &[]);
+    let b = raw_fhbin(0x01, &node, &[], &[]);
     assert_eq!(decode(&b).unwrap_err().code(), ErrorCode::InvalidHeader);
-    b = raw_fhbin(0x02, &node, &[], &[]);
+    let b = raw_fhbin(0x02, &node, &[], &[]);
     assert_eq!(decode(&b).unwrap_err().code(), ErrorCode::InvalidHeader);
     // Length sum mismatch.
     let mut b = raw_fhbin(0, &node, &[], &[]);
-    b[12..16].copy_from_slice(&100u32.to_le_bytes());
+    b[6..10].copy_from_slice(&100u32.to_le_bytes());
     assert!(decode(&b).is_err());
 }
 
@@ -349,8 +349,8 @@ fn ac02_extra_segment_skipped() {
 
 #[test]
 fn ac02_malformed_node_stream() {
-    // Unknown tag.
-    let bytes = raw_fhbin(0, &[0x09], &[], &[]);
+    // Unknown tag (reserved range 0xE9..=0xFF).
+    let bytes = raw_fhbin(0, &[0xE9], &[], &[]);
     assert_eq!(decode(&bytes).unwrap_err().code(), ErrorCode::InvalidTag);
 
     // Empty node stream.
@@ -387,7 +387,7 @@ fn ac02_malformed_node_stream() {
     );
     assert_eq!(decode(&bytes).unwrap_err().code(), ErrorCode::InvalidVarint);
 
-    // String length past stream end.
+    // String length past stream end (long form for len > 15).
     let mut node = vec![0x05];
     encode_varint(100, &mut node);
     node.extend_from_slice(b"ab");
@@ -400,12 +400,12 @@ fn ac02_malformed_node_stream() {
     let bytes = raw_fhbin(0, &node, &[], &[]);
     assert!(decode(&bytes).is_err());
 
-    // Array claims 3 children but stream ends.
-    let bytes = raw_fhbin(0, &[0x07, 0x03, 0x00], &[], &[]);
+    // Array claims 3 children but stream ends (short array tag 0x2C).
+    let bytes = raw_fhbin(0, &[0x2C, 0x00], &[], &[]);
     assert!(decode(&bytes).is_err());
 
     // Array claims 2 children but has 3.
-    let bytes = raw_fhbin(0, &[0x07, 0x02, 0x00, 0x00, 0x00], &[], &[]);
+    let bytes = raw_fhbin(0, &[0x2B, 0x00, 0x00, 0x00], &[], &[]);
     assert!(decode(&bytes).is_err());
 
     // Truncated Dec payload.
@@ -473,9 +473,7 @@ fn ac02_depth_limit() {
 #[test]
 fn ac02_dict_segment_validation() {
     // Dict with entry 0 and member referencing index 1 -> error.
-    let mut node = vec![0x08, 0x01];
-    encode_varint(1, &mut node); // dict index 1
-    node.push(0x00);
+    let node = [0x3A, 0x01, 0x00];
     let mut dict = Vec::new();
     encode_varint(1, &mut dict); // entry_count
     encode_varint(1, &mut dict);
@@ -484,7 +482,7 @@ fn ac02_dict_segment_validation() {
     assert!(decode(&bytes).is_err());
 
     // Dict entry length overruns dict segment.
-    let node = [0x08, 0x01, 0x00, 0x00];
+    let node = [0x3A, 0x00, 0x00];
     let mut dict = Vec::new();
     encode_varint(1, &mut dict);
     encode_varint(10, &mut dict);
@@ -498,7 +496,7 @@ fn ac02_dict_segment_validation() {
     encode_varint(1, &mut dict);
     dict.push(b'a');
     dict.push(0);
-    let node = [0x08, 0x01, 0x00, 0x00];
+    let node = [0x3A, 0x00, 0x00];
     let bytes = raw_fhbin(0x01, &node, &dict, &[]);
     assert!(decode(&bytes).is_err());
 
@@ -507,7 +505,7 @@ fn ac02_dict_segment_validation() {
     encode_varint(1, &mut dict);
     encode_varint(1, &mut dict);
     dict.push(b'a');
-    let node = [0x08, 0x01, 0x00, 0x00];
+    let node = [0x3A, 0x00, 0x00];
     let bytes = raw_fhbin(0x01, &node, &dict, &[]);
     let doc = decode(&bytes).unwrap();
     let root = doc.root();
@@ -657,9 +655,9 @@ fn ac01_small_root_object_fast_path_edges() {
     assert_eq!(decode(&db).unwrap_err().code(), ErrorCode::DuplicateKey);
 
     // Invalid tag / truncation in the fast-path structure never panics.
-    let bad_tag = raw_fhbin(0, &[0x08, 0x01, 0x01, b'a', 0x09], &[], &[]);
+    let bad_tag = raw_fhbin(0, &[0x3A, 0x01, b'a', 0xE9], &[], &[]);
     assert_eq!(decode(&bad_tag).unwrap_err().code(), ErrorCode::InvalidTag);
-    let valid_small = raw_fhbin(0, &[0x08, 0x01, 0x01, b'a', 0x03, 0x02], &[], &[]);
+    let valid_small = raw_fhbin(0, &[0x3A, 0x01, b'a', 0x6A], &[], &[]);
     for cut in 0..valid_small.len() {
         assert!(decode(&valid_small[..cut]).is_err(), "cut {cut}");
     }
@@ -672,7 +670,7 @@ fn ac01_small_root_object_fast_path_edges() {
     // Extra segment disables the fast path but still decodes identically.
     let with_extra = raw_fhbin(
         0x02,
-        &[0x08, 0x02, 0x01, b'a', 0x03, 0x02, 0x01, b'b', 0x03, 0x04],
+        &[0x3B, 0x01, b'a', 0x6A, 0x01, b'b', 0x6B],
         &[],
         &[0, 0, 0],
     );
@@ -737,4 +735,84 @@ fn ac01_small_root_object_depth_fallback() {
     let decoded = decode(&bytes).unwrap();
     assert!(decoded == doc);
     assert_eq!(decoded.encode_fhbin().unwrap(), bytes);
+}
+
+#[test]
+fn ac02_v2_tag_canonical_forms() {
+    // Fixint boundaries -32 and 127 are single-byte tags.
+    let bytes = raw_fhbin(0, &[0x49], &[], &[]);
+    assert_eq!(decode(&bytes).unwrap().root().as_i64(), Some(-32));
+    let bytes = raw_fhbin(0, &[0xE8], &[], &[]);
+    assert_eq!(decode(&bytes).unwrap().root().as_i64(), Some(127));
+
+    // Values just outside the fixint range use tag 0x03.
+    let mut node = vec![0x03];
+    encode_varint(
+        ((-33i64) as u64) << 1 ^ (((-33i64) >> 63) as u64),
+        &mut node,
+    );
+    let bytes = raw_fhbin(0, &node, &[], &[]);
+    assert_eq!(decode(&bytes).unwrap().root().as_i64(), Some(-33));
+    let mut node = vec![0x03];
+    encode_varint((128i64 as u64) << 1, &mut node);
+    let bytes = raw_fhbin(0, &node, &[], &[]);
+    assert_eq!(decode(&bytes).unwrap().root().as_i64(), Some(128));
+
+    // Short text/bin forms.
+    let bytes = raw_fhbin(0, &[0x09], &[], &[]);
+    assert_eq!(decode(&bytes).unwrap().root().as_str().unwrap(), "");
+    let mut node = vec![0x0D]; // short text len 4
+    node.extend_from_slice(b"abcd");
+    let bytes = raw_fhbin(0, &node, &[], &[]);
+    assert_eq!(decode(&bytes).unwrap().root().as_str().unwrap(), "abcd");
+    let bytes = raw_fhbin(0, &[0x1B, 1, 2], &[], &[]); // short bin len 2
+    assert_eq!(
+        decode(&bytes).unwrap().root().as_bytes(),
+        Some(&[1u8, 2][..])
+    );
+
+    // Non-canonical long forms are rejected.
+    let bytes = raw_fhbin(0, &[0x03, 0x54], &[], &[]); // zigzag 42 via long tag
+    assert_eq!(
+        decode(&bytes).unwrap_err().code(),
+        ErrorCode::InvalidStructure
+    );
+    let mut node = vec![0x05, 5];
+    node.extend_from_slice(b"hello");
+    let bytes = raw_fhbin(0, &node, &[], &[]);
+    assert_eq!(
+        decode(&bytes).unwrap_err().code(),
+        ErrorCode::InvalidStructure
+    );
+    let bytes = raw_fhbin(0, &[0x06, 0x00], &[], &[]);
+    assert_eq!(
+        decode(&bytes).unwrap_err().code(),
+        ErrorCode::InvalidStructure
+    );
+    let bytes = raw_fhbin(0, &[0x07, 0x01, 0x00], &[], &[]);
+    assert_eq!(
+        decode(&bytes).unwrap_err().code(),
+        ErrorCode::InvalidStructure
+    );
+    let bytes = raw_fhbin(0, &[0x08, 0x00], &[], &[]);
+    assert_eq!(
+        decode(&bytes).unwrap_err().code(),
+        ErrorCode::InvalidStructure
+    );
+
+    // Short containers, including empty.
+    let bytes = raw_fhbin(0, &[0x29], &[], &[]); // short array 0
+    assert!(decode(&bytes).unwrap().root().is_array());
+    let bytes = raw_fhbin(0, &[0x39], &[], &[]); // short object 0
+    assert!(decode(&bytes).unwrap().root().is_object());
+    let bytes = raw_fhbin(0, &[0x2B, 0x6A, 0x6B], &[], &[]); // array len 2
+    let d = decode(&bytes).unwrap();
+    assert_eq!(d.root().get_index(0).unwrap().as_i64(), Some(1));
+    assert_eq!(d.root().get_index(1).unwrap().as_i64(), Some(2));
+
+    // Reserved tags and non-canonical tag payloads.
+    for tag in [0xE9u8, 0xEA, 0xFF] {
+        let bytes = raw_fhbin(0, &[tag], &[], &[]);
+        assert_eq!(decode(&bytes).unwrap_err().code(), ErrorCode::InvalidTag);
+    }
 }

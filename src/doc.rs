@@ -172,7 +172,7 @@ impl<'d> View<'d> {
         self.node(id).tag()
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn node_data_bytes(&self, node: Node) -> Option<&'d [u8]> {
         match node.tag() {
             ValueTag::Text | ValueTag::Bin => {}
@@ -189,7 +189,7 @@ impl<'d> View<'d> {
         buf.get(off..end)
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn node_key_bytes(&self, node: Node) -> Option<&'d [u8]> {
         if node.key == NO_KEY {
             return None;

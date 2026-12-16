@@ -109,18 +109,10 @@ fn ac09_depth_and_size_limits() {
     let depth129 = raw_nested_arrays(129);
     assert_eq!(decode(&depth129).unwrap_err().code(), ErrorCode::DepthLimit);
 
-    // Declared huge segment sizes do not allocate huge memory; rejected quickly.
+    // Declared huge node segment does not allocate huge memory; rejected quickly.
     let huge = raw_fhbin(0, &[0x00], &[], &[]);
     let mut h = huge.clone();
-    h[12..16].copy_from_slice(&0xFFFF_FF00u32.to_le_bytes());
-    assert!(decode(&h).is_err());
-
-    // Overflowing total_len sum rejected.
-    let mut h = huge.clone();
-    h[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
-    h[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
-    h[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
-    h[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+    h[6..10].copy_from_slice(&0xFFFF_FF00u32.to_le_bytes());
     assert!(decode(&h).is_err());
 
     // Deep Value construction limit through DocMut.

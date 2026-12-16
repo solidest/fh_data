@@ -25,7 +25,8 @@
 - **只读文档 `Doc<'a>`**：`Send + Sync`、不可 `Clone`（副本 `to_owned()`、共享 `Arc<Doc>`）；零拷贝解码（`decode` / `decode_owned`）；按类型取值、下标/键/路径（`a.b[2]`）与 RFC 6901 指针查询、遍历、对象索引（`object_index` / `build_indexes`）、普通/严格校验、子树编码（`encode_node_fhbin`）、比较与哈希；`to_mut()` 深拷贝、`to_mut_shallow()` 浅拷贝、`into_builder()` 归还缓冲、`shrink_to_fit()` 容量收缩。
 - **可变文档 `DocMut`**：`Send`（不 `Sync`）；`push`、`insert_at`、`insert`（upsert）、`insert_new`（冲突报错且不修改容器）、`insert_text`/`insert_bytes`/`insert_int`/`insert_dec`/`insert_bool`（借用标量/文本/字节直接写入，免去 `Value::Text(String)` 临时分配）、`set`、`set_path`、`remove`、`remove_key`、`take`、`take_key`、`compact`（清理死字节/未引用键并收缩容量）、`shrink_to_fit`、`into_builder()` 归还缓冲、`freeze()`（移动向量，无复制/重排）；标量数组便捷构造 `int_array`/`dec_array`/`f32_array`/`bool_array`；宽对象（>32 成员）编辑使用惰性哈希索引缓存，避免重复线性查重退化。
 - **追加式构造器 `DocBuilder<'src>`**：`begin_*`/`end_*`/`key`/标量写入；普通写入与借出式写入（`with_source` + `str_borrowed`/`bytes_borrowed`）；`reset()`、`recycle()`、`recycle_mut()` 缓冲复用（归还缓冲经 `Doc::into_builder()` / `DocMut::into_builder()`）；构造器不做键唯一性检查（由 `validate_strict()` 检出）。
-- **FhBin 编解码**：紧凑确定性格式、单遍迭代解码（定长栈、深度上限 128）、键字典自适应压缩、严格输入校验。完整字节布局与校验规则见 [docs/FHBIN_SPEC.md](docs/FHBIN_SPEC.md)。
+- **FhBin 编解码（version 2）**：紧凑自适应头部（10/14/18 字节）、FixInt/短容器/短文本/短字节 tag、确定性编码、单遍迭代解码（定长栈、深度上限 128）、键字典自适应压缩、严格规范化校验（拒绝非规范 tag）。完整字节布局与校验规则见 [docs/FHBIN_SPEC.md](docs/FHBIN_SPEC.md)。
+- **可选解码资源限制**：`DecodeLimits`（节点数/键数/逻辑分配字节上限）+ `decode_with_limits` / `decode_owned_with_limits`，默认 `decode` 不限制且不改变热路径性能；超限返回 `LimitExceeded`。
 - **数值辅助**：`parse_i64`/`parse_f64`（拒绝非有限结果与下溢丢精度）、`format_i64`/`format_f64`（最短往返表示；非有限值输出 `NaN`/`inf`/`-inf`）。
 - **错误**：`Result<T, Error>`；`Error` 为 `Copy`、无堆分配，携带 `ErrorCode` 与可选位置；`ErrorCode` 为 `#[non_exhaustive]`；`DocMut::text`/`text_bytes`/`bytes` 与数组便捷构造对超限长度返回 `LengthOverflow`；完整错误码与位置约定见 [docs/ERROR_CODES.md](docs/ERROR_CODES.md)。
 - **比较与哈希**：类型不同即不等；`Dec` 精确比较（`-0.0 == +0.0`、`NaN == NaN`，无容差）；`Object` 默认顺序无关，`eq_ordered` 要求顺序一致；`Hash` 与相等语义一致。`Doc`/`NodeView` 只实现 `PartialEq`，不实现 `Eq`。
@@ -69,29 +70,31 @@ assert_eq!(frozen.get_path("online").unwrap().as_bool(), Some(true));
 ## 限制与未包含
 
 - 仅支持小端目标；单文档上限 4 GiB（`u32` 长度字段）；嵌套深度上限 128。
-- FhBin 为单一确定格式，仅接受当前版本（`version = 1`），不做跨版本兼容解析，也不承诺与外部二进制格式兼容。
+- FhBin 为单一确定格式，当前仅支持 `version = 2`；已移除的 version 1 及未来未知版本返回 `UnsupportedVersion`，不做跨版本兼容解析，也不承诺与外部二进制格式兼容。
 - 不提供内存池/Arena API、节点级引用共享与 SIMD 加速（纯安全标量实现）。
 - 不提供 YAML、Lua 绑定、HTTP/WebSocket 或具体业务协议；不提供文本文档格式解析/生成。
 - 扁平前序布局下数组随机下标访问为 O(i)（不承诺大数组 O(1)）；访问热路径零分配、不 panic（越界/类型不符返回 `None` 或约定默认值）。
 
 ## 性能
 
-基准固定语料、单线程、`--release`/bench 构建（`lto = "thin"`、`codegen-units = 1`）、7 次测量取中位数；本机结果（Apple M5 Max，macOS，rustc 1.95.0）记录于 `bench/results/latest.json`，并与 `rmp-serde`、`rmpv`、`zerompk` 三个主流 MessagePack 实现按同一语料对照（**所有对照取三者最优数**：载荷取最小、吞吐取最大、延迟取最小）：
+基准固定语料、单线程、`--release`/bench 构建（`lto = "thin"`、`codegen-units = 1`）、7 次测量取中位数；本机结果（Apple M5 Max，macOS，rustc 1.95.0）记录于 `bench/results/latest.json`，并与 `rmp-serde`、`rmpv`、`zerompk` 三个主流 MessagePack 实现按同一语料对照（**所有对照取三者最优数**：载荷取最小、吞吐取最大、延迟取最小）；EiData 同进程对标为 3 次完整运行的中位数（`bench/run_eidata_compare_median.py`）：
 
 | 指标 | 达标线 | 目标 | 实测（参考） |
 |---|---:|---:|---:|
-| FhBin 编码（典型文档） | ≥ 1.0 GB/s | ≥ 2.0 GB/s | **3.82 GB/s**（复用 3.81） |
-| FhBin 解码（典型文档） | ≥ 200 M nodes/s 且 ≥ 2.4 GB/s | ≥ 250 M nodes/s | **256.3 M nodes/s**，3.47 GB/s |
-| 对象键查找（8 成员） | ≤ 25 ns | ≤ 12 ns | **8.9 ns** |
-| 大对象索引查找 | ≤ 80 ns | ≤ 40 ns | **7.9 ns** |
-| 顺序遍历 | ≥ 150 M nodes/s | 更高 | **8,169 M nodes/s** |
-| 子树跳过 | ≤ 10 ns | ≤ 5 ns | **0.24 ns** |
-| 标量取值 | ≤ 2 ns | ≤ 1 ns | **0.25 ns** |
-| 小数组随机访问（i ≤ 8） | ≤ 15 ns | ≤ 8 ns | **1.5 ns** |
-| 可变文档构造（典型小对象） | ≥ 10 M/s | ≥ 15 M/s | **17.0 M/s** |
-| 追加式构造（新建 / 复用） | ≥ 10 / ≥ 15 M/s | ≥ 15 / ≥ 25 M/s | **17.3 / 35.5 M/s** |
+| FhBin 编码（典型文档） | ≥ 1.0 GB/s | ≥ 2.0 GB/s | **3.76 GB/s**（复用 3.75） |
+| FhBin 解码（典型文档） | ≥ 200 M nodes/s 且 ≥ 2.4 GB/s | ≥ 250 M nodes/s | **270.4 M nodes/s**，3.57 GB/s |
+| 对象键查找（8 成员） | ≤ 25 ns | ≤ 12 ns | **9.2 ns** |
+| 大对象索引查找 | ≤ 80 ns | ≤ 40 ns | **8.2 ns** |
+| 顺序遍历 | ≥ 150 M nodes/s | 更高 | **8,091 M nodes/s** |
+| 子树跳过 | ≤ 10 ns | ≤ 5 ns | **0.28 ns** |
+| 标量取值 | ≤ 2 ns | ≤ 1 ns | **0.24 ns** |
+| 小数组随机访问（i ≤ 8） | ≤ 15 ns | ≤ 8 ns | **1.7 ns** |
+| 可变文档构造（典型小对象） | ≥ 10 M/s | ≥ 15 M/s | **17.3 M/s** |
+| 追加式构造（新建 / 复用） | ≥ 10 / ≥ 15 M/s | ≥ 15 / ≥ 25 M/s | **17.9 / 37.7 M/s** |
 
-与 MessagePack 对照结论（详见 `bench/results/latest.json` 与 [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)，基线取三实现最优值）：编码吞吐比中位 **1.464×**（达 ≥1.00× 目标）、解码吞吐比中位 **3.291×**（达 ≥2.00× 目标）；高键重复语料载荷体积减少 **73%**；小文档编码/解码延迟分别快 **1.69× / 1.52×**（均达 ≥1.20× 目标）；其余语料载荷体积比中位 **1.01**。相对 EiData 0.4.0 同进程对标：`strings_1m`/`wide_10k` 解码 **1.21× / 1.16×**、`small` 解码 **1.21×**（分配 328 B / 2 次），`strings`/`numbers`/`config`/大规模编码 1.01×~1.23×（`wide_10k` 编码 0.995× 处于波动边界）；递归遍历、子节点迭代与构造热路径均达到 ≥0.85× 目标（详见基准报告）。FhBin v2 体积优化评估见 [docs/adr/0001-fhbin-v2-format.md](docs/adr/0001-fhbin-v2-format.md)（暂缓实施，v1 字节不变）。
+FhBin v2 将载荷明显压缩：MessagePack 其余语料载荷比中位 **1.004**（`deep_nested` 2.178→**1.093**、`numeric_dense` 1.068→**1.032**、`small_doc` 1.609→**1.217**）、重复键语料 **0.238×**（减少 76.2%）；EiData 对标载荷 `small` 0.769×、`config_1m` 0.887×、`large_*` 0.890×。
+
+与 MessagePack 对照结论（详见 `bench/results/latest.json` 与 [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)，基线取三实现最优值）：编码吞吐比中位 **1.302×**、解码吞吐比中位 **3.846×**；小文档编码/解码延迟分别快 **1.53× / 1.71×**；全部目标通过。相对 EiData 0.4.0 同进程对标：`strings_1m`/`wide_10k` 编解码 **1.17×/1.36×**、**1.15×/1.17×**，`small` 解码 **1.28×**（分配 2 次 / 328 B），`strings_1m` 解码分配 **288 KB**（较优化前 -28%），容器/大规模编码约 **1.26×~1.27×**，构造/遍历/访问均达到 ≥0.85× 目标（`docmut_eidata7_borrowed` 1.32×；仅 `ints_100k` 编码约 0.88× 为残余波动/小差距）。v2 详细设计与实际体积见 [docs/adr/0001-fhbin-v2-format.md](docs/adr/0001-fhbin-v2-format.md)。
 
 ## 测试与开发
 
@@ -104,10 +107,12 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 cargo bench                                  # 单线程 release 基准与 MessagePack 对照
 cargo run --example basic                    # 端到端 API 示例
-python3 bench/check_regression.py            # 基准回归门禁（PRD 指标、MessagePack 目标、EiData 基线；--skip-eidata 可跳过外部对标）
+python3 bench/run_eidata_compare_median.py 3 # 3 次完整 EiData 对标中位数
+./bench/run_bench_gate.sh                    # 真实基准 + 门禁（自动检测外部 EiData 仓库）
+python3 bench/check_regression.py            # 基准回归门禁（--skip-eidata 可跳过外部对标）
 ```
 
-CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建与 feature 矩阵测试；无外部 EiData 仓库时基准门禁显式跳过 EiData 段并校验已提交的基准制品。
+CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建、feature 矩阵测试与已提交制品门禁；`.github/workflows/bench.yml` 在自托管 benchmark runner 上运行真实基准门禁；`.github/workflows/nightly.yml` 运行 Miri 与 `cargo-fuzz`（`fuzz/`，含 v2 种子语料 `fuzz/corpus/fhbin_decode/`）。
 
 测试覆盖 AC-01～AC-11：FhBin 往返与确定性、畸形/截断/位翻转输入、零拷贝与分配预算、访问/路径/索引、编辑原子性与不变量、构造器/借出式写入/缓冲复用、比较/哈希/数值边界、深层与大规模、serde 往返、UTF-8 惰性语义。
 
@@ -117,5 +122,10 @@ CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建与 featu
 - `docs/DESIGN.md`：技术设计（数据结构、内存布局、FhBin 设计、API 形态与关键算法）
 - [docs/FHBIN_SPEC.md](docs/FHBIN_SPEC.md)：FhBin 格式规范（字节布局、校验规则与版本演进，唯一事实源）
 - [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)：基准测试报告（PRD 6.2 / 6.3、MessagePack 对照与 EiData 对标，含结论与复现方法）
-- [docs/OPTIMIZATION_PLAN.md](docs/OPTIMIZATION_PLAN.md)：基于对标结果的优化改进方案（问题根因、方案、优先级、验收指标与实施阶段）
-- `bench/results/latest.json` / `bench/results/baseline.json`：完整原始指标、环境快照与基线（含 MessagePack 对照逐语料结果）；`bench/results/eidata_compare_baseline.json` 为优化前 EiData 对标基线
+- [docs/OPTIMIZATION_PLAN.md](docs/OPTIMIZATION_PLAN.md)：优化改进方案与三轮实施结果（含 FhBin v2、DecodeLimits、API/工程升级）
+- [docs/ERROR_CODES.md](docs/ERROR_CODES.md)：错误码、位置/辅助字段约定与触发场景
+- [docs/adr/README.md](docs/adr/README.md)：架构决策记录索引（[FhBin v2 唯一格式](docs/adr/0001-fhbin-v2-format.md)、[DecodeLimits](docs/adr/0002-decode-limits.md)）
+- [docs/COOKBOOK.md](docs/COOKBOOK.md)：场景化使用指南（零拷贝、构造/复用、编辑、宽对象索引、资源限制、v2 迁移）
+- [`examples/basic.rs`](examples/basic.rs)：端到端构造、编解码、访问与编辑示例
+- `bench/results/latest.json` / `bench/results/baseline.json`：完整原始指标、环境快照与基线（含 MessagePack 对照逐语料结果）；`bench/results/eidata_compare_baseline.json` 为升级前 v0.1.0 EiData 对标基线，`bench/results/eidata_compare.json` 为当前 3-run median 结果
+- `bench/run_bench_gate.sh`、`bench/run_eidata_compare_median.py`、`bench/check_regression.py`：真实基准门禁、多次中位数汇总与回归检查脚本

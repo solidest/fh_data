@@ -1,7 +1,7 @@
 use crate::error::{Error, ErrorCode, Result};
 
 /// Encodes an unsigned LEB128 varint in shortest form.
-#[inline]
+#[inline(always)]
 pub(crate) fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
     while v >= 0x80 {
         out.push((v as u8) | 0x80);
@@ -11,7 +11,7 @@ pub(crate) fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
 }
 
 /// Decodes a canonical (shortest-form) unsigned LEB128 varint bounded by `end`.
-#[inline]
+#[inline(always)]
 pub(crate) fn decode_varint(input: &[u8], pos: &mut usize, end: usize) -> Result<u64> {
     let p = *pos;
     if p >= end {
@@ -50,12 +50,12 @@ pub(crate) fn decode_varint(input: &[u8], pos: &mut usize, end: usize) -> Result
     Err(Error::new(ErrorCode::InvalidVarint, *pos as u32))
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn zigzag_encode(v: i64) -> u64 {
     (v.wrapping_shl(1) ^ (v >> 63)) as u64
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn zigzag_decode(u: u64) -> i64 {
     ((u >> 1) as i64) ^ -((u & 1) as i64)
 }

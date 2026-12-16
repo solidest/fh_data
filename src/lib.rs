@@ -22,7 +22,9 @@ pub use builder::DocBuilder;
 pub use doc::{ArrayView, Children, Doc, DocIter, DocView, Entries, NodeView, ObjectView};
 pub use doc_mut::DocMut;
 pub use error::{Error, ErrorCode, Result};
-pub use fhbin::{decode, decode_owned, encode};
+pub use fhbin::{
+    decode, decode_owned, decode_owned_with_limits, decode_with_limits, encode, DecodeLimits,
+};
 pub use index::{ObjectIndex, ObjectIndexes};
 pub use node::{NodeId, ValueTag};
 pub use num::{

@@ -1,0 +1,30 @@
+name: Nightly Miri and Fuzz
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - name: Run core library and decoder tests under Miri
+        run: cargo +nightly miri test --lib --test fhbin --test golden --test fuzz_smoke --test limits
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: Build fuzz target
+        run: cargo +nightly fuzz build fhbin_decode
+      - name: Short fuzz run with committed seeds
+        run: cargo +nightly fuzz run fhbin_decode -- -max_total_time=60 -rss_limit_mb=2048

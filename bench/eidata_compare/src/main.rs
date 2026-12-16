@@ -335,6 +335,18 @@ fn ei_build_small5_mut() -> eidata::DocMut {
     m
 }
 
+fn fh_build_eidata7_mut_borrowed() -> FhMut {
+    let mut m = FhMut::empty_object();
+    m.insert_int(0, b"id", 42).unwrap();
+    m.insert_dec(0, b"v", 21.0).unwrap();
+    m.insert_text(0, b"name", "device-000001").unwrap();
+    m.insert_bool(0, b"on", true).unwrap();
+    m.insert_int(0, b"level", 2).unwrap();
+    m.insert(0, b"tags", fh_data::Value::Array(Vec::new()))
+        .unwrap();
+    m
+}
+
 fn fh_build_eidata7_mut() -> FhMut {
     let mut m = FhMut::empty_object();
     m.insert(0, b"id", 42i64).unwrap();
@@ -972,6 +984,28 @@ fn main() {
             "fh_mobjects_per_s": round3(1000.0 / fh_mut7_ns),
             "eidata_mobjects_per_s": round3(1000.0 / ei_mut7_ns),
             "speed_ratio_fh_over_eidata": round3(ei_mut7_ns / fh_mut7_ns),
+        }),
+    );
+
+    // Borrowed scalar helper variant of the eidata7 record (no temporary String).
+    let fh_mut7_borrowed_ns = bench_ns(
+        || {
+            let d = fh_build_eidata7_mut_borrowed().freeze();
+            black_box(&d);
+        },
+        7,
+        5_000_000,
+    );
+    construction.insert(
+        "docmut_eidata7_borrowed".into(),
+        json!({
+            "shape": "object{id:int, v:dec, name:text, on:bool, level:int, tags:array} = 7 nodes",
+            "api": "DocMut::insert_int/dec/text/bool + Value::Array for empty tags",
+            "fh_ns": round3(fh_mut7_borrowed_ns),
+            "eidata_ns": round3(ei_mut7_ns),
+            "fh_mobjects_per_s": round3(1000.0 / fh_mut7_borrowed_ns),
+            "eidata_mobjects_per_s": round3(1000.0 / ei_mut7_ns),
+            "speed_ratio_fh_over_eidata": round3(ei_mut7_ns / fh_mut7_borrowed_ns),
         }),
     );
 

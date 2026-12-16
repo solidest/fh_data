@@ -1,0 +1,20 @@
+name: Benchmark Gate
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 0"
+
+jobs:
+  bench-gate:
+    # Runs on a dedicated self-hosted macOS benchmark runner matching the
+    # recorded baseline environment; hosted CI skips real timing in ci.yml.
+    runs-on: [self-hosted, macOS, benchmark]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Run benchmarks and regression gate
+        run: ./bench/run_bench_gate.sh

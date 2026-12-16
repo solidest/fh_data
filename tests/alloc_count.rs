@@ -236,6 +236,15 @@ fn allocation_budgets() {
     assert!(res.is_err());
     assert!(bytes <= 4096, "malformed root object allocated {bytes} B");
 
+    // --- Borrowed scalar set helpers: zero allocation when capacity suffices ---
+    let mut sa = DocMut::empty_object();
+    sa.insert_text(0, b"x", "abcdef").unwrap();
+    let ((), n) = measure(|| {
+        sa.set_text(0, 0, "abc").unwrap();
+        sa.set_int(0, 0, 7).unwrap();
+    });
+    assert_eq!(n, 0, "borrowed scalar set allocated {n} times");
+
     // --- Error path: lightweight, no heap allocation ---
     let (code, n) = measure(|| {
         let e = Error::new(ErrorCode::InvalidHeader, 3);
@@ -323,8 +332,8 @@ fn allocation_budgets() {
     let (_, wide_alloc_bytes) = measure_alloc_bytes(|| decode(&wide_bytes).unwrap());
     assert!(n <= 4, "wide decode allocations {n} > 4");
     assert!(
-        wide_alloc_bytes <= wide_base * 2,
-        "wide decode allocated {wide_alloc_bytes} B > 2x base {wide_base} B"
+        wide_alloc_bytes <= wide_base * 3 / 2 + 8192,
+        "wide decode allocated {wide_alloc_bytes} B > 1.5x base {wide_base} B"
     );
     assert!(wide_dec == wide);
 
@@ -368,9 +377,7 @@ fn allocation_budgets() {
     stream.push(0x07);
     encode_varint(LARGE as u64, &mut stream);
     for i in 0..LARGE {
-        stream.push(0x03);
-        let z = ((i as i64) << 1) ^ ((i as i64) >> 63);
-        encode_varint(z as u64, &mut stream);
+        push_int_v2(&mut stream, i as i64);
     }
     let large_raw = raw_fhbin(0, &stream, &[], &[]);
     let (large_dec, n) = measure(|| decode(&large_raw).unwrap());

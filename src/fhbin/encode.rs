@@ -3,9 +3,16 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::fhbin::varint::{encode_varint, zigzag_encode};
 use crate::node::{NodeId, ValueTag, NO_KEY, TEXT_VALIDATED};
 
-const MAGIC: &[u8; 4] = b"FHB1";
-const VERSION: u8 = 1;
-const HEADER_LEN: usize = 24;
+const MAGIC: &[u8; 4] = b"FHB2";
+const VERSION: u8 = 2;
+const HEADER_BASE: usize = 10;
+const TAG_LONG_ARRAY: u8 = 0x07;
+const TAG_LONG_OBJECT: u8 = 0x08;
+const TAG_SHORT_TEXT_BASE: u8 = 0x09;
+const TAG_SHORT_BIN_BASE: u8 = 0x19;
+const TAG_SHORT_ARRAY_BASE: u8 = 0x29;
+const TAG_SHORT_OBJECT_BASE: u8 = 0x39;
+const TAG_FIXINT_BASE: u8 = 0x49;
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -217,8 +224,13 @@ impl<'d> DictBuilder<'d> {
 
 #[inline(always)]
 fn write_int_fast(v: i64, out: &mut Vec<u8>) {
-    let z = zigzag_encode(v);
+    let fix = v.wrapping_add(32) as u64;
+    if fix <= 159 {
+        out.push(TAG_FIXINT_BASE + fix as u8);
+        return;
+    }
     out.push(0x03);
+    let z = zigzag_encode(v);
     if z < 0x80 {
         out.push(z as u8);
     } else if z < 0x4000 {
@@ -268,31 +280,34 @@ fn write_scalar_record(
     match node.tag() {
         ValueTag::Null => out.push(0x00),
         ValueTag::Bool => out.push(if node.data != 0 { 0x02 } else { 0x01 }),
-        ValueTag::Int => {
-            write_int_fast(node.data as i64, out);
-        }
+        ValueTag::Int => write_int_fast(node.data as i64, out),
         ValueTag::Dec => {
-            out.push(0x04);
-            out.extend_from_slice(&node.data.to_le_bytes());
+            let mut buf = [0u8; 9];
+            buf[0] = 0x04;
+            buf[1..9].copy_from_slice(&node.data.to_le_bytes());
+            out.extend_from_slice(&buf);
         }
-        ValueTag::Text => {
+        ValueTag::Text | ValueTag::Bin => {
             let bytes = view
                 .node_data_bytes(node)
                 .ok_or(Error::new(ErrorCode::InvalidStructure, idx as u32))?;
-            if node.flags & TEXT_VALIDATED == 0 && core::str::from_utf8(bytes).is_err() {
+            let is_text = matches!(node.tag(), ValueTag::Text);
+            if is_text && node.flags & TEXT_VALIDATED == 0 && core::str::from_utf8(bytes).is_err() {
                 return Err(Error::new(ErrorCode::InvalidUtf8, idx as u32));
             }
-            out.push(0x05);
-            encode_varint(bytes.len() as u64, out);
-            out.extend_from_slice(bytes);
-        }
-        ValueTag::Bin => {
-            let bytes = view
-                .node_data_bytes(node)
-                .ok_or(Error::new(ErrorCode::InvalidStructure, idx as u32))?;
-            out.push(0x06);
-            encode_varint(bytes.len() as u64, out);
-            out.extend_from_slice(bytes);
+            let len = bytes.len();
+            if len <= 15 {
+                let tag = if is_text {
+                    TAG_SHORT_TEXT_BASE
+                } else {
+                    TAG_SHORT_BIN_BASE
+                };
+                out.push(tag + len as u8);
+            } else {
+                out.push(if is_text { 0x05 } else { 0x06 });
+                encode_varint(len as u64, out);
+            }
+            append_bytes(out, bytes);
         }
         ValueTag::Array | ValueTag::Object => {
             return Err(Error::new(ErrorCode::InvalidStructure, idx as u32));
@@ -436,18 +451,22 @@ macro_rules! write_scalar_child {
                 let bytes = buf
                     .get(off..end_off)
                     .ok_or(Error::new(ErrorCode::InvalidStructure, $idx as u32))?;
-                if $ctag == 4 {
-                    if child.flags & TEXT_VALIDATED == 0 && core::str::from_utf8(bytes).is_err() {
-                        return Err(Error::new(ErrorCode::InvalidUtf8, $idx as u32));
-                    }
-                    $out.push(0x05);
-                } else {
-                    $out.push(0x06);
+                if $ctag == 4
+                    && child.flags & TEXT_VALIDATED == 0
+                    && core::str::from_utf8(bytes).is_err()
+                {
+                    return Err(Error::new(ErrorCode::InvalidUtf8, $idx as u32));
                 }
                 let len = bytes.len();
-                if len < 0x80 {
-                    $out.push(len as u8);
+                if len <= 15 {
+                    let tag = if $ctag == 4 {
+                        TAG_SHORT_TEXT_BASE
+                    } else {
+                        TAG_SHORT_BIN_BASE
+                    };
+                    $out.push(tag + len as u8);
                 } else {
+                    $out.push(if $ctag == 4 { 0x05 } else { 0x06 });
                     encode_varint(len as u64, $out);
                 }
                 append_bytes($out, bytes);
@@ -473,9 +492,11 @@ fn encode_inner(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
 
     let use_dict = should_use_dict(view, start, end)?;
 
-    // Header placeholder.
+    // Header placeholder (v2 compact adaptive header: base 10 bytes, +4 if
+    // dictionary flag is set).
     let header_pos = out.len();
-    out.resize(header_pos + HEADER_LEN, 0);
+    let header_len = HEADER_BASE + if use_dict { 4 } else { 0 };
+    out.resize(header_pos + header_len, 0);
     let node_start = out.len();
 
     let mut dict: Option<DictBuilder<'_>> = if use_dict {
@@ -523,8 +544,21 @@ fn encode_inner(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
             }
             ValueTag::Array | ValueTag::Object => {
                 let cc = node.child_count();
-                out.push(if tag == ValueTag::Array { 0x07 } else { 0x08 });
-                encode_varint(cc as u64, out);
+                if cc <= 15 {
+                    let base = if tag == ValueTag::Array {
+                        TAG_SHORT_ARRAY_BASE
+                    } else {
+                        TAG_SHORT_OBJECT_BASE
+                    };
+                    out.push(base + cc as u8);
+                } else {
+                    out.push(if tag == ValueTag::Array {
+                        TAG_LONG_ARRAY
+                    } else {
+                        TAG_LONG_OBJECT
+                    });
+                    encode_varint(cc as u64, out);
+                }
                 if cc > 0 {
                     if sp >= frames.len() {
                         return Err(Error::new(ErrorCode::DepthLimit, idx as u32));
@@ -581,7 +615,7 @@ fn encode_inner(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
                                 } else {
                                     encode_varint(klen as u64, out);
                                 }
-                                append_bytes(out, key);
+                                out.extend_from_slice(key);
                                 write_scalar_child!(view, child, ctag, next_idx, out);
                                 remaining -= 1;
                                 crel += 1;
@@ -636,7 +670,7 @@ fn encode_inner(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
             return Err(Error::simple(ErrorCode::LengthOverflow));
         }
     }
-    let total_len = HEADER_LEN + node_len + dict_len;
+    let total_len = header_len + node_len + dict_len;
     if total_len > u32::MAX as usize {
         return Err(Error::simple(ErrorCode::LengthOverflow));
     }
@@ -644,28 +678,20 @@ fn encode_inner(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
         out,
         header_pos,
         if use_dict { 0x01 } else { 0x00 },
-        total_len as u32,
         node_len as u32,
         dict_len as u32,
     );
     Ok(())
 }
 
-fn write_header(
-    out: &mut [u8],
-    pos: usize,
-    flags: u8,
-    total_len: u32,
-    node_len: u32,
-    dict_len: u32,
-) {
-    let h = &mut out[pos..pos + HEADER_LEN];
+fn write_header(out: &mut [u8], pos: usize, flags: u8, node_len: u32, dict_len: u32) {
+    let len = HEADER_BASE + if flags & 0x01 != 0 { 4 } else { 0 };
+    let h = &mut out[pos..pos + len];
     h[0..4].copy_from_slice(MAGIC);
     h[4] = VERSION;
     h[5] = flags;
-    h[6..8].copy_from_slice(&0u16.to_le_bytes());
-    h[8..12].copy_from_slice(&total_len.to_le_bytes());
-    h[12..16].copy_from_slice(&node_len.to_le_bytes());
-    h[16..20].copy_from_slice(&dict_len.to_le_bytes());
-    h[20..24].copy_from_slice(&0u32.to_le_bytes());
+    h[6..10].copy_from_slice(&node_len.to_le_bytes());
+    if flags & 0x01 != 0 {
+        h[10..14].copy_from_slice(&dict_len.to_le_bytes());
+    }
 }

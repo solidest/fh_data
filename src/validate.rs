@@ -409,7 +409,10 @@ fn fast_key_hash32(bytes: &[u8]) -> u32 {
 /// Decoder fast path for wide object key uniqueness. Decoded keys always live
 /// in `view.primary` (inline or dictionary segment), so keys are read directly
 /// from the key table while stepping the node table with raw tags.
-pub(crate) fn validate_decoded_wide_object_keys_unique(view: &View<'_>) -> Result<()> {
+pub(crate) fn validate_decoded_wide_object_keys_unique(
+    view: &View<'_>,
+    max_scratch_bytes: usize,
+) -> Result<()> {
     let nodes = view.nodes;
     let mut slots: Vec<u64> = Vec::new();
     for (i, &node) in nodes.iter().enumerate() {
@@ -420,7 +423,7 @@ pub(crate) fn validate_decoded_wide_object_keys_unique(view: &View<'_>) -> Resul
         if m < 9 {
             continue;
         }
-        validate_decoded_wide_object_at(view, i, m, &mut slots)?;
+        validate_decoded_wide_object_at(view, i, m, &mut slots, max_scratch_bytes)?;
     }
     Ok(())
 }
@@ -428,7 +431,11 @@ pub(crate) fn validate_decoded_wide_object_keys_unique(view: &View<'_>) -> Resul
 /// Root-object-only shortcut for documents whose entire key table belongs to
 /// the root wide inline object (`keys.len() == root_child_count`): validates
 /// the key table directly with no node traversal or key-index indirection.
-pub(crate) fn validate_decoded_root_key_refs_unique(keys: &[KeyRef], primary: &[u8]) -> Result<()> {
+pub(crate) fn validate_decoded_root_key_refs_unique(
+    keys: &[KeyRef],
+    primary: &[u8],
+    max_scratch_bytes: usize,
+) -> Result<()> {
     let m = keys.len();
     if m <= 8 {
         return Ok(());
@@ -457,13 +464,11 @@ pub(crate) fn validate_decoded_root_key_refs_unique(keys: &[KeyRef], primary: &[
         }
         return Ok(());
     }
-    let cap = m
-        .saturating_mul(3)
-        .saturating_div(2)
-        .next_power_of_two()
-        .max(8);
+    let cap = m.saturating_add(m / 2).max(8);
+    if cap.saturating_mul(8) > max_scratch_bytes {
+        return Err(Error::simple(ErrorCode::LimitExceeded));
+    }
     slots.resize(cap, 0u64);
-    let mask = cap - 1;
     let table = &mut slots[..cap];
     for (key_idx, kr) in keys.iter().enumerate() {
         let off = kr.off as usize;
@@ -475,7 +480,7 @@ pub(crate) fn validate_decoded_root_key_refs_unique(keys: &[KeyRef], primary: &[
             return Err(Error::new(ErrorCode::InvalidStructure, 0));
         };
         let hash = fast_key_hash32(key);
-        let mut probe = (hash as usize) & mask;
+        let mut probe = ((hash as u64 * cap as u64) >> 32) as usize;
         loop {
             let slot = table[probe];
             if slot == 0 {
@@ -497,7 +502,10 @@ pub(crate) fn validate_decoded_root_key_refs_unique(keys: &[KeyRef], primary: &[
                     return Err(Error::new(ErrorCode::DuplicateKey, 0));
                 }
             }
-            probe = (probe + 1) & mask;
+            probe += 1;
+            if probe == cap {
+                probe = 0;
+            }
         }
     }
     Ok(())
@@ -505,9 +513,13 @@ pub(crate) fn validate_decoded_root_key_refs_unique(keys: &[KeyRef], primary: &[
 
 /// Root-object-only variant used when the decoder knows no nested wide
 /// objects exist, avoiding a full node-table scan.
-pub(crate) fn validate_decoded_root_wide_object_keys_unique(view: &View<'_>, m: u32) -> Result<()> {
+pub(crate) fn validate_decoded_root_wide_object_keys_unique(
+    view: &View<'_>,
+    m: u32,
+    max_scratch_bytes: usize,
+) -> Result<()> {
     let mut slots: Vec<u64> = Vec::new();
-    validate_decoded_wide_object_at(view, 0, m, &mut slots)
+    validate_decoded_wide_object_at(view, 0, m, &mut slots, max_scratch_bytes)
 }
 
 #[inline]
@@ -516,6 +528,7 @@ fn validate_decoded_wide_object_at(
     i: usize,
     m: u32,
     slots: &mut Vec<u64>,
+    max_scratch_bytes: usize,
 ) -> Result<()> {
     let nodes = view.nodes;
     let keys = view.keys;
@@ -550,19 +563,18 @@ fn validate_decoded_wide_object_at(
         }
         return Ok(());
     }
-    let cap = (m as usize)
-        .saturating_mul(3)
-        .saturating_div(2)
-        .next_power_of_two()
-        .max(8);
+    let m_usize = m as usize;
+    let cap = m_usize.saturating_add(m_usize / 2).max(8);
     if slots.len() < cap {
+        if cap.saturating_mul(8) > max_scratch_bytes {
+            return Err(Error::simple(ErrorCode::LimitExceeded));
+        }
         let old_len = slots.len();
         slots.resize(cap, 0u64);
         slots[..old_len].fill(0);
     } else {
         slots[..cap].fill(0);
     }
-    let mask = cap - 1;
     let table = &mut slots[..cap];
     let mut c = i + 1;
     for _ in 0..m {
@@ -574,7 +586,7 @@ fn validate_decoded_wide_object_at(
             return Err(Error::new(ErrorCode::InvalidStructure, i as u32));
         };
         let hash = fast_key_hash32(key);
-        let mut probe = (hash as usize) & mask;
+        let mut probe = ((hash as u64 * cap as u64) >> 32) as usize;
         loop {
             let slot = table[probe];
             if slot == 0 {
@@ -590,7 +602,10 @@ fn validate_decoded_wide_object_at(
                     return Err(Error::new(ErrorCode::DuplicateKey, i as u32));
                 }
             }
-            probe = (probe + 1) & mask;
+            probe += 1;
+            if probe == cap {
+                probe = 0;
+            }
         }
         let step = if nc.tag >= ValueTag::Array as u8 {
             (nc.data >> 32) as usize

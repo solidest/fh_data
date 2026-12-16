@@ -5,8 +5,7 @@ use fh_data::*;
 
 fn invalid_utf8_text_doc() -> Vec<u8> {
     let mut node = Vec::new();
-    node.push(0x05); // Text
-    encode_varint(2, &mut node);
+    node.push(0x0B); // short Text, length 2
     node.extend_from_slice(&[0xff, 0xfe]);
     raw_fhbin(0, &node, &[], &[])
 }
@@ -77,8 +76,7 @@ fn bin_and_text_have_no_implicit_conversion() {
 #[test]
 fn invalid_utf8_keys_preserved_as_raw_bytes() {
     let mut node = Vec::new();
-    node.push(0x08); // Object
-    encode_varint(1, &mut node);
+    node.push(0x3A); // short Object, 1 member
     encode_varint(1, &mut node);
     node.push(0xff);
     node.push(0x00); // Null value

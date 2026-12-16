@@ -801,3 +801,77 @@ fn ac05_borrowed_scalar_insert_helpers() {
     );
     assert_eq!(m.as_doc().encode_fhbin().unwrap(), before);
 }
+
+#[test]
+fn ac05_borrowed_scalar_set_helpers() {
+    let mut m = DocMut::empty_array();
+    m.push(0, Value::Int(0)).unwrap();
+    m.push(0, Value::Int(1)).unwrap();
+    m.push(0, Value::Array(vec![Value::Int(9), Value::Int(8)]))
+        .unwrap();
+    m.set_text(0, 0, "hello").unwrap();
+    m.set_bytes(0, 1, &[1, 2, 3]).unwrap();
+    m.set_bool(0, 2, true).unwrap();
+    {
+        let root = m.as_doc().root();
+        assert_eq!(root.get_index(0).unwrap().as_str().unwrap(), "hello");
+        assert_eq!(
+            root.get_index(1).unwrap().as_bytes(),
+            Some(&[1u8, 2, 3][..])
+        );
+        assert_eq!(root.get_index(2).unwrap().as_bool(), Some(true));
+    }
+    m.set_int(0, 2, -5).unwrap();
+    m.set_dec(0, 1, 2.25).unwrap();
+    {
+        let root = m.as_doc().root();
+        assert_eq!(root.get_index(2).unwrap().as_i64(), Some(-5));
+        assert_eq!(root.get_index(1).unwrap().as_f64(), Some(2.25));
+    }
+
+    // Path helpers: existing member, array index, append, missing object key.
+    let mut o = DocMut::empty_object();
+    o.insert(
+        0,
+        b"arr",
+        Value::Array(vec![Value::Int(0), Value::Int(1), Value::Int(2)]),
+    )
+    .unwrap();
+    o.set_path_int("a", 1).unwrap();
+    o.set_path_text("b", "two").unwrap();
+    o.set_path_text("arr[0]", "world").unwrap();
+    o.set_path_bytes("arr[1]", &[9]).unwrap();
+    o.set_path_int("arr[2]", 77).unwrap();
+    o.set_path_dec("arr[0]", 4.5).unwrap();
+    o.set_path_bool("arr[1]", false).unwrap();
+    o.set_path_int("arr[3]", 3).unwrap(); // append at len
+    o.set_path_text("arr[0]", "x").unwrap();
+    o.set(0, 1, Value::Int(8)).unwrap(); // scalar set delegates
+    {
+        let root = o.as_doc().root();
+        assert_eq!(root.get_key(b"a").unwrap().as_i64(), Some(8));
+        assert_eq!(root.get_key(b"b").unwrap().as_str().unwrap(), "two");
+        let arr = root.get_key(b"arr").unwrap();
+        assert_eq!(arr.get_index(0).unwrap().as_str().unwrap(), "x");
+        assert_eq!(arr.get_index(1).unwrap().as_bool(), Some(false));
+        assert_eq!(arr.get_index(2).unwrap().as_i64(), Some(77));
+        assert_eq!(arr.get_index(3).unwrap().as_i64(), Some(3));
+    }
+    o.as_doc().validate().unwrap();
+    // Out-of-range path/index does not modify state.
+    let before = o.as_doc().encode_fhbin().unwrap();
+    assert_eq!(
+        o.set_path_int("arr[9]", 1).unwrap_err().code(),
+        ErrorCode::IndexOutOfBounds
+    );
+    assert_eq!(
+        o.set_path_int("a.x", 1).unwrap_err().code(),
+        ErrorCode::TypeMismatch
+    );
+    let a_id = o.as_doc().root().get_key(b"a").unwrap().id();
+    assert_eq!(
+        o.set_bool(a_id, 0, true).unwrap_err().code(),
+        ErrorCode::TypeMismatch
+    );
+    assert_eq!(o.as_doc().encode_fhbin().unwrap(), before);
+}

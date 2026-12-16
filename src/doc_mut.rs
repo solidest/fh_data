@@ -45,6 +45,29 @@ fn prepare_single(value: SingleValue<'_>) -> (Node, Option<&[u8]>) {
     }
 }
 
+#[inline(always)]
+fn prepare_value_single(value: &Value) -> Option<(Node, Option<&[u8]>)> {
+    match value {
+        Value::Null => Some((Node::null(), None)),
+        Value::Bool(v) => Some((Node::bool(*v), None)),
+        Value::Int(v) => Some((Node::int(*v), None)),
+        Value::Dec(v) => Some((Node::dec(*v), None)),
+        Value::Text(s) => Some((
+            Node::bytes_node(ValueTag::Text, 0, 0, TEXT_VALIDATED),
+            Some(s.as_bytes()),
+        )),
+        Value::TextBytes(b) => Some((Node::bytes_node(ValueTag::Text, 0, 0, 0), Some(b))),
+        Value::Bytes(b) => Some((Node::bytes_node(ValueTag::Bin, 0, 0, 0), Some(b))),
+        Value::Array(items) if items.is_empty() => {
+            Some((Node::container(ValueTag::Array, 0, 1), None))
+        }
+        Value::Object(entries) if entries.is_empty() => {
+            Some((Node::container(ValueTag::Object, 0, 1), None))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct ValueStats {
     nodes: u64,
@@ -1035,17 +1058,12 @@ impl DocMut {
     ) -> Result<()> {
         let key = key.as_ref();
         let value = value.into();
+        if let Some((node, bytes)) = prepare_value_single(&value) {
+            return self.insert_prepared(object, key, node, bytes);
+        }
         let onode = self.get_node(object)?;
         if onode.tag != ValueTag::Object as u8 {
             return Err(Error::new(ErrorCode::TypeMismatch, object));
-        }
-        if object == 0 {
-            let bit = root_key_bit(key);
-            if self.root_key_bloom & bit == 0
-                && self.try_insert_root_fast(key, &value, onode, bit)?
-            {
-                return Ok(());
-            }
         }
         let deep;
         let path: &[NodeId] = if object == 0 {
@@ -1164,33 +1182,6 @@ impl DocMut {
     }
 
     #[inline(always)]
-    fn try_insert_root_fast(
-        &mut self,
-        key: &[u8],
-        value: &Value,
-        root: Node,
-        bit: u64,
-    ) -> Result<bool> {
-        let (node, bytes): (Node, Option<&[u8]>) = match value {
-            Value::Null => (Node::null(), None),
-            Value::Bool(v) => (Node::bool(*v), None),
-            Value::Int(v) => (Node::int(*v), None),
-            Value::Dec(v) => (Node::dec(*v), None),
-            Value::Text(s) => (
-                Node::bytes_node(ValueTag::Text, 0, 0, TEXT_VALIDATED),
-                Some(s.as_bytes()),
-            ),
-            Value::TextBytes(b) => (Node::bytes_node(ValueTag::Text, 0, 0, 0), Some(b)),
-            Value::Bytes(b) => (Node::bytes_node(ValueTag::Bin, 0, 0, 0), Some(b)),
-            Value::Array(items) if items.is_empty() => {
-                (Node::container(ValueTag::Array, 0, 1), None)
-            }
-            _ => return Ok(false),
-        };
-        self.try_insert_root_prepared(key, node, bytes, root, bit)
-    }
-
-    #[inline(always)]
     fn try_insert_root_prepared(
         &mut self,
         key: &[u8],
@@ -1245,7 +1236,7 @@ impl DocMut {
         self.store.nodes.push(node);
     }
 
-    #[inline]
+    #[inline(always)]
     fn insert_prepared(
         &mut self,
         object: NodeId,
@@ -1423,8 +1414,260 @@ impl DocMut {
 
     /// Replaces the `pos`-th child of an array or object (keeping object keys
     /// and member order).
+    #[inline(always)]
+    fn set_prepared(
+        &mut self,
+        parent: NodeId,
+        pos: usize,
+        node: Node,
+        bytes: Option<&[u8]>,
+    ) -> Result<()> {
+        let pnode = self.get_node(parent)?;
+        if !pnode.tag().is_container() {
+            return Err(Error::new(ErrorCode::TypeMismatch, parent));
+        }
+        if pos >= pnode.child_count() as usize {
+            return Err(Error::new(ErrorCode::IndexOutOfBounds, pos as u32));
+        }
+        let child = self.nth_child(parent, pos)?;
+        let path = self.ancestors_of(parent)?;
+        let stats = ValueStats {
+            nodes: 1,
+            bytes: bytes.map_or(0, |b| b.len()) as u64,
+            keys: 0,
+        };
+        self.check_stats_fit(&stats)?;
+        let old_node = self.store.nodes[child as usize];
+        let old_size = old_node.subtree_size() as usize;
+        let delta = 1 - old_size as i64;
+        let old_len = self.store.nodes.len();
+        self.write_prepared(node, bytes, old_node.key);
+        self.replace_built_subtree(child as usize, old_size, old_len, 1, path.slice(), delta, 0);
+        self.cache_note_replace(child as usize, old_size, 1);
+        Ok(())
+    }
+
+    /// Replaces an array element or object member value with borrowed text.
+    #[inline]
+    pub fn set_text(&mut self, parent: NodeId, pos: usize, value: &str) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Text(value));
+        self.set_prepared(parent, pos, node, bytes)
+    }
+
+    /// Replaces a value with borrowed `Bin` bytes.
+    #[inline]
+    pub fn set_bytes(&mut self, parent: NodeId, pos: usize, value: &[u8]) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Bytes(value));
+        self.set_prepared(parent, pos, node, bytes)
+    }
+
+    /// Replaces a value with an integer without constructing an intermediate `Value`.
+    #[inline]
+    pub fn set_int(&mut self, parent: NodeId, pos: usize, value: i64) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Int(value));
+        self.set_prepared(parent, pos, node, bytes)
+    }
+
+    /// Replaces a value with a float without constructing an intermediate `Value`.
+    #[inline]
+    pub fn set_dec(&mut self, parent: NodeId, pos: usize, value: f64) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Dec(value));
+        self.set_prepared(parent, pos, node, bytes)
+    }
+
+    /// Replaces a value with a boolean without constructing an intermediate `Value`.
+    #[inline]
+    pub fn set_bool(&mut self, parent: NodeId, pos: usize, value: bool) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Bool(value));
+        self.set_prepared(parent, pos, node, bytes)
+    }
+
+    #[inline]
+    fn set_path_prepared(&mut self, path: &str, node: Node, bytes: Option<&[u8]>) -> Result<()> {
+        let mut segs = [Seg::Key(&[]); MAX_PATH_SEGS];
+        let count = parse_path_segments(path, &mut segs)?;
+        let bytes_len = bytes.map_or(0, |b| b.len()) as u64;
+        let stats = ValueStats {
+            nodes: 1,
+            bytes: bytes_len,
+            keys: 0,
+        };
+        if count == 0 {
+            self.check_stats_fit(&stats)?;
+            let old_len = self.store.nodes.len();
+            self.write_prepared(node, bytes, NO_KEY);
+            self.replace_built_subtree(0, old_len, old_len, 1, &[], 0, 0);
+            self.cache_note_replace(0, old_len, 1);
+            self.root_key_bloom = 0;
+            return Ok(());
+        }
+        let mut ids = [0u32; MAX_PATH_IDS];
+        ids[0] = 0;
+        let mut used = 1usize;
+        let mut cur: NodeId = 0;
+        for seg in &segs[..count - 1] {
+            let pnode = self.get_node(cur)?;
+            let next = match seg {
+                Seg::Key(k) => {
+                    if pnode.tag() != ValueTag::Object {
+                        return Err(Error::new(ErrorCode::TypeMismatch, cur));
+                    }
+                    match self.find_key_pos(cur, k)? {
+                        Some(child) => child,
+                        None => return Err(Error::new(ErrorCode::KeyNotFound, cur)),
+                    }
+                }
+                Seg::Index(i) => {
+                    if pnode.tag() != ValueTag::Array {
+                        return Err(Error::new(ErrorCode::TypeMismatch, cur));
+                    }
+                    if *i >= pnode.child_count() as usize {
+                        return Err(Error::new(ErrorCode::IndexOutOfBounds, *i as u32));
+                    }
+                    self.nth_child(cur, *i)?
+                }
+            };
+            if used >= MAX_PATH_IDS {
+                return Err(Error::simple(ErrorCode::DepthLimit));
+            }
+            ids[used] = next;
+            used += 1;
+            cur = next;
+        }
+        let parent = cur;
+        let pnode = self.get_node(parent)?;
+        let ancestors = &ids[..used];
+        match segs[count - 1] {
+            Seg::Key(k) => {
+                if pnode.tag() != ValueTag::Object {
+                    return Err(Error::new(ErrorCode::TypeMismatch, parent));
+                }
+                let existing = self.find_key_pos(parent, k)?;
+                if let Some(child) = existing {
+                    self.check_stats_fit(&stats)?;
+                    let old_node = self.store.nodes[child as usize];
+                    let old_size = old_node.subtree_size() as usize;
+                    let delta = 1 - old_size as i64;
+                    let old_len = self.store.nodes.len();
+                    self.write_prepared(node, bytes, old_node.key);
+                    self.replace_built_subtree(
+                        child as usize,
+                        old_size,
+                        old_len,
+                        1,
+                        ancestors,
+                        delta,
+                        0,
+                    );
+                    self.cache_note_replace(child as usize, old_size, 1);
+                    Ok(())
+                } else {
+                    let limit = u32::MAX as u64;
+                    if (self.store.nodes.len() as u64) + 1 > limit
+                        || (self.store.owned.len() as u64) + bytes_len + k.len() as u64 > limit
+                        || (self.store.keys.len() as u64) + 1 > limit
+                    {
+                        return Err(Error::simple(ErrorCode::LengthOverflow));
+                    }
+                    let old_len = self.store.nodes.len();
+                    let insert_pos = parent as usize + pnode.subtree_size() as usize;
+                    let off = self.store.owned.len() as u32;
+                    self.store.owned.extend_from_slice(k);
+                    let kidx = self.store.keys.len() as u32;
+                    self.store.keys.push(KeyRef::new(off, k.len() as u32));
+                    self.write_prepared(node, bytes, kidx);
+                    self.place_appended_subtree(old_len, insert_pos, 1);
+                    Self::apply_adjust(&mut self.store.nodes, ancestors, 1, 1);
+                    if parent == 0 {
+                        self.root_key_bloom |= root_key_bit(k);
+                    }
+                    self.cache_note_insert(
+                        insert_pos,
+                        1,
+                        Some((parent, insert_pos as NodeId, kidx)),
+                    );
+                    Ok(())
+                }
+            }
+            Seg::Index(i) => {
+                if pnode.tag() != ValueTag::Array {
+                    return Err(Error::new(ErrorCode::TypeMismatch, parent));
+                }
+                self.check_stats_fit(&stats)?;
+                let len = pnode.child_count() as usize;
+                if i < len {
+                    let child = self.nth_child(parent, i)?;
+                    let old_node = self.store.nodes[child as usize];
+                    let old_size = old_node.subtree_size() as usize;
+                    let delta = 1 - old_size as i64;
+                    let old_len = self.store.nodes.len();
+                    self.write_prepared(node, bytes, old_node.key);
+                    self.replace_built_subtree(
+                        child as usize,
+                        old_size,
+                        old_len,
+                        1,
+                        ancestors,
+                        delta,
+                        0,
+                    );
+                    self.cache_note_replace(child as usize, old_size, 1);
+                    Ok(())
+                } else if i == len {
+                    let old_len = self.store.nodes.len();
+                    let insert_pos = parent as usize + pnode.subtree_size() as usize;
+                    self.write_prepared(node, bytes, NO_KEY);
+                    self.place_appended_subtree(old_len, insert_pos, 1);
+                    Self::apply_adjust(&mut self.store.nodes, ancestors, 1, 1);
+                    self.cache_note_insert(insert_pos, 1, None);
+                    Ok(())
+                } else {
+                    Err(Error::new(ErrorCode::IndexOutOfBounds, i as u32))
+                }
+            }
+        }
+    }
+
+    /// Replaces a value at a dot/bracket path with borrowed text.
+    #[inline]
+    pub fn set_path_text(&mut self, path: &str, value: &str) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Text(value));
+        self.set_path_prepared(path, node, bytes)
+    }
+
+    /// Replaces a value at a path with borrowed `Bin` bytes.
+    #[inline]
+    pub fn set_path_bytes(&mut self, path: &str, value: &[u8]) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Bytes(value));
+        self.set_path_prepared(path, node, bytes)
+    }
+
+    /// Replaces a value at a path with an integer.
+    #[inline]
+    pub fn set_path_int(&mut self, path: &str, value: i64) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Int(value));
+        self.set_path_prepared(path, node, bytes)
+    }
+
+    /// Replaces a value at a path with a float.
+    #[inline]
+    pub fn set_path_dec(&mut self, path: &str, value: f64) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Dec(value));
+        self.set_path_prepared(path, node, bytes)
+    }
+
+    /// Replaces a value at a path with a boolean.
+    #[inline]
+    pub fn set_path_bool(&mut self, path: &str, value: bool) -> Result<()> {
+        let (node, bytes) = prepare_single(SingleValue::Bool(value));
+        self.set_path_prepared(path, node, bytes)
+    }
+
     pub fn set(&mut self, parent: NodeId, pos: usize, value: impl Into<Value>) -> Result<()> {
         let value = value.into();
+        if let Some((node, bytes)) = prepare_value_single(&value) {
+            return self.set_prepared(parent, pos, node, bytes);
+        }
         let pnode = self.get_node(parent)?;
         if !pnode.tag().is_container() {
             return Err(Error::new(ErrorCode::TypeMismatch, parent));
@@ -1460,6 +1703,9 @@ impl DocMut {
     /// length appends.
     pub fn set_path(&mut self, path: &str, value: impl Into<Value>) -> Result<()> {
         let value = value.into();
+        if let Some((node, bytes)) = prepare_value_single(&value) {
+            return self.set_path_prepared(path, node, bytes);
+        }
         let mut segs = [Seg::Key(&[]); MAX_PATH_SEGS];
         let count = parse_path_segments(path, &mut segs)?;
         if count == 0 {

@@ -117,7 +117,7 @@ impl Node {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn tag(&self) -> ValueTag {
         ValueTag::from_u8(self.tag).unwrap_or(ValueTag::Null)
     }
@@ -132,25 +132,31 @@ impl Node {
         (self.data >> 32) as u32
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn child_count(&self) -> u32 {
-        match self.tag() {
-            ValueTag::Array | ValueTag::Object => self.data as u32,
-            _ => 0,
+        if self.tag >= ValueTag::Array as u8 {
+            self.data as u32
+        } else {
+            0
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn subtree_size(&self) -> u32 {
-        match self.tag() {
-            ValueTag::Array | ValueTag::Object => (self.data >> 32) as u32,
-            _ => 1,
+        if self.tag >= ValueTag::Array as u8 {
+            (self.data >> 32) as u32
+        } else {
+            1
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn set_subtree_size(&mut self, s: u32) {
-        let c = self.child_count();
+        let c = if self.tag >= ValueTag::Array as u8 {
+            self.data as u32
+        } else {
+            0
+        };
         self.data = (c as u64) | ((s as u64) << 32);
     }
 

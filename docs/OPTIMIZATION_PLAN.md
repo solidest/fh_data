@@ -388,3 +388,30 @@
 5. **文档同步**：DESIGN/README/基准报告/方案更新上述预算与实测数据；`tests/golden.rs` 与 v1 确定性测试确认编码字节未变。
 
 最终复核：全量默认/`serde`/`--no-default-features`/release+serde 测试（76/83/76/83 项）通过，clippy/fmt 通过，`cargo bench` 与 EiData 对标门禁通过。
+
+## 9. 升级路线第 1～5 项实施结果（2026-12-16，FhBin v2 唯一格式）
+
+按后续升级建议完成第 1～5 项（不含 no_std/深度512 扩展）：
+
+1. **基线发布与交付**：合并 PR #1 并切换 GitHub 默认分支为 `main`；打 tag `v0.1.0` 并创建 Release，冻结 FhBin v1 规范/golden/基准基线；新增 `bench/run_bench_gate.sh`、`bench/run_eidata_compare_median.py`（3 次完整 harness 中位数）与 `.github/workflows/bench.yml` 自托管 benchmark runner 门禁。
+2. **性能收尾**：
+   - FhBin v2 解码热路径内联 varint/zigzag、数组标量内联解析、FixInt/短 tag 快速拆包，PRD 解码 **270.4 M nodes/s**（目标≥250）；EiData 3-run median：`large_8m`/`large_64m` 解码 **1.203× / 1.073×**（目标≥1.0）、`strings_1m`/`wide_10k` 编码 **1.167× / 1.149×**（目标≥1.05）。
+   - 输出缓冲容量预估、字典/非字典对象循环拆分、短字节分块复制 helper 与内联键直接写出（`wide_10k` 编码 0.99×→1.15×）。
+   - 稳定采样：首次引入 3-run median 汇总脚本，替代单次运行作为对标报告口径。
+3. **内存与安全升级**：
+   - 解码表估算系数调整为 `node_len/64+8`、宽根对象键表直查校验表改为按 1.5× 精确容量（非 2 次幂），`strings_1m` 解码分配 402 KB → **288 KB（-28%）**，`wide_10k` 371 KB → **360 KB**；小/嵌套文档容量估算保留 ≤4 次分配。
+   - 新增公开 `DecodeLimits { max_nodes, max_keys, max_alloc_bytes }`、`decode_with_limits`/`decode_owned_with_limits`（默认不限制、无限制路径零额外检查），超限返回 `LimitExceeded`；新增 [ADR 0002](adr/0002-decode-limits.md) 与 `tests/limits.rs`。
+   - 新增 `fuzz/` cargo-fuzz 目标与 v2 种子语料、`.github/workflows/nightly.yml`（Miri + fuzz）。
+4. **FhBin v2 唯一样式升级（v1 移除、不考虑兼容）**：
+   - 采纳并实施 [ADR 0001](adr/0001-fhbin-v2-format.md)：紧凑头部（10/14/18B）、FixInt `0x49..=0xE8`、短 Text/Bin/Array/Object + 长形式 canonical 拒绝、`0x03` 非规范值拒绝；v1 版本返回 `UnsupportedVersion`。同步重写 [FHBIN_SPEC.md](FHBIN_SPEC.md)、PRD（v2.2）、DESIGN、CLAUDE、ERROR_CODES 与 v2 golden 向量。
+   - 体积：`deep_nested` 233→117 B（载荷比 2.178→1.093）、`numeric_dense` 2092→2020 B（1.068→1.032）、`small_doc` 74→56 B（1.609→1.217）、`repeated_keys` 6631→5829 B（0.238×）；EiData `small` 147→123 B、`config_1m` 565→513 KB、`large_*` 约 -11%。
+5. **构造与 API 体验**：
+   - 新增 `DocMut::set_text/set_bytes/set_int/set_dec/set_bool` 与 `set_path_text/set_path_bytes/set_path_int/set_path_dec/set_path_bool` 借用替换 API；`insert`/`set`/`set_path` 标量值委托统一 `insert_prepared`/`set_prepared` 内核并保持零分配热路径。
+   - 基准新增 `docmut_eidata7_borrowed`（借用 helper API 7 节点含文本）：构造+freeze 达到 EiData **1.323×**（原 `Value::Text(String)` 形态 0.91×）；新增 [docs/COOKBOOK.md](COOKBOOK.md) 场景指南与示例更新。
+
+### 最终验收
+
+- `cargo test`：80 passed；`--features serde`：87 passed；`--no-default-features`：80 passed；`--release --features serde` 全部通过；fuzz crate `cargo check` 通过。
+- `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`：通过。
+- `cargo bench`：PRD 6.2 全部达标线与目标通过；PRD 6.3 全部目标通过（编码中位 1.302×、解码 3.846×、small_doc 1.528×/1.710×、载荷比中位 1.004、重复键 0.238×）。
+- `python3 bench/run_eidata_compare_median.py 3` + `python3 bench/check_regression.py`：通过；残余 `ints_100k` 编码 0.881× 与小数组访问 0.906× 已记录为后续可选优化点。

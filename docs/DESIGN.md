@@ -3,7 +3,7 @@
 | 项 | 内容 |
 |---|---|
 | 文档名称 | fh_data 技术设计文档 |
-| 版本 | v1.1 |
+| 版本 | v1.2 |
 | 日期 | 2026-12-16 |
 | 状态 | 已实现（与实现同步，基准结果见 `bench/results/latest.json`） |
 | 需求基线 | `docs/PRD.md` v2.1 |
@@ -195,6 +195,21 @@ pub struct NodeView<'d> {
 - 越界/类型不符的访问返回 `None` 或约定默认值（`get_i64()` 返回 0 等便捷接口），不 panic。
 - 遍历接口 `entries()` 产出 `(&[u8] key, NodeView)`，键保留原始字节，不要求 UTF-8。
 
+### 3.4.1 可选解码资源限制 `DecodeLimits`
+
+```rust
+pub struct DecodeLimits {
+    pub max_nodes: usize,
+    pub max_keys: usize,
+    pub max_alloc_bytes: usize, // nodes + keys + 宽对象校验 scratch 峰值逻辑容量
+}
+impl DecodeLimits { pub const fn unlimited() -> Self; }
+pub fn decode_with_limits(input: &[u8], limits: DecodeLimits) -> Result<Doc<'_>>;
+pub fn decode_owned_with_limits(input: Vec<u8>, limits: DecodeLimits) -> Result<Doc<'static>>;
+```
+
+默认 `decode`/`decode_owned` 等价于 `unlimited()`，走零限制快速路径；有限制时在 push、表增长与宽对象 scratch 分配前检查预算，超限返回 `LimitExceeded`。语义详见 [ADR 0002](adr/0002-decode-limits.md)。
+
 ### 3.5 可变文档 `DocMut`
 
 ```rust
@@ -239,7 +254,7 @@ pub struct DocBuilder<'src> {
 - **借出式写入**：调用方先绑定源缓冲（`DocBuilder::with_source(&'src [u8])` 或 `borrow(source)`），`str_borrowed(&'src [u8])` / `bytes_borrowed(&'src [u8])` 校验入参切片落在源缓冲范围内（起止指针相减得偏移），只登记 `(off, len)` 而不复制。`finish()` 时若绑定了源缓冲，产出 `primary = Borrowed(source)` 的 `Doc<'src>`；普通 owned 写入则产出 `primary = Owned(aux)`。若同时存在借出与 copied 数据，copied 数据放 `aux` 并由 `DATA_AUX`/`KEY_AUX` 选择（见 3.1）。
 - **缓冲复用**：`DocBuilder` 暴露 `reset()`（清空保留容量）与 `recycle(doc)`（接收归还的 `Doc`/`DocMut` 向量与缓冲，清空复用）。`DocMut::into_builder()`、缓存的 builder 循环"构造 → 使用 → 复用"不重复分配（指标：复用模式 ≥ 15 M 对象/s）。
 
-## 4. FhBin 格式设计（草案）
+## 4. FhBin 格式设计（version 2）
 
 > 规范性的字节定义以 FhBin 格式规范为准；本章给出设计约束、布局骨架与校验算法，足以指导实现。
 
@@ -255,96 +270,87 @@ pub struct DocBuilder<'src> {
 小端。所有多字节整数小端；"varint"为无符号 LEB128（每字节低 7 位数据 + 最高位续位，**必须最短**，超过 10 字节或非最短形式拒绝）。
 
 ```text
-+--------------------+
-| Header (24 B)      |
-+--------------------+
-| Node stream        |  node_len 字节（紧接头部）
-+--------------------+
-| Key dictionary     |  dict_len 字节（仅 KEY_DICT 标志时存在，可为 0）
-+--------------------+
-| Extra segment      |  extra_len 字节（仅 EXTRA 标志时存在，可为 0）
-+--------------------+
++---------------------------+
+| Header (10 / 14 / 18 B)   |
++---------------------------+  offset = header_len
+| Node stream               |  node_len 字节
++---------------------------+
+| Key dictionary            |  dict_len 字节（仅 KEY_DICT 标志时存在，必须 > 0）
++---------------------------+
+| Extra segment             |  extra_len 字节（仅 EXTRA 标志时存在，必须 > 0）
++---------------------------+
 ```
 
-Header 布局（24 字节）：
+v2 头部布局（规范编码头部为 10 或 14 字节）：
 
 | 偏移 | 大小 | 字段 | 说明 |
 |---:|---:|---|---|
-| 0 | 4 | `magic` | ASCII `"FHB1"` |
-| 4 | 1 | `version` | 当前为 `1`；其它值报 `UnsupportedVersion` |
+| 0 | 4 | `magic` | ASCII `"FHB2"` |
+| 4 | 1 | `version` | 当前为 `2`；其它值（含已移除的 v1）报 `UnsupportedVersion` |
 | 5 | 1 | `flags` | bit0 `KEY_DICT`；bit1 `EXTRA`；其余位必须为 0（否则拒绝） |
-| 6 | 2 | `reserved` | 必须为 0（否则拒绝） |
-| 8 | 4 | `total_len` | 文档总字节数（含头部），u32 LE |
-| 12 | 4 | `node_len` | 节点流字节数 |
-| 16 | 4 | `dict_len` | 键字典字节数 |
-| 20 | 4 | `extra_len` | 附加段字节数 |
+| 6 | 4 | `node_len` | 节点流字节数，u32 LE |
+| 10 | 4 | `dict_len` | 仅当 `KEY_DICT` 置位时存在，必须 > 0 |
+| 10 或 14 | 4 | `extra_len` | 仅当 `EXTRA` 置位时存在，必须 > 0 |
 
-不变量（解码必校验）：`total_len == 24 + node_len + dict_len + extra_len`，且均不超过 `u32::MAX`（即单文档 ≤ 4 GiB - 1 字节）；`KEY_DICT` 置位当且仅当 `dict_len > 0`；`EXTRA` 置位当且仅当 `extra_len > 0`。**尾数据不存在**：输入切片必须恰好是一个文档（`total_len == input.len()`，读取结束位置严格等于 `total_len`），头部声明之外的任何字节都报错；流式/拼接场景由调用方按 `total_len` 自行切分后传入。
+不变量（解码必校验）：`header_len = 10 + (dict_flag ? 4 : 0) + (extra_flag ? 4 : 0)`；`header_len + node_len + dict_len + extra_len` 不超过 `u32::MAX` 且必须等于 `input.len()`（大于输入为截断 `Truncated`，小于输入为尾随数据 `InvalidStructure`）；对应 flag 置位时该长度字段必须 > 0；**尾数据不存在**。规范编码器永不输出 EXTRA 段。
 
 ### 4.3 节点流语法
 
-节点流从前序根节点开始，按前序语法递归展开：
+节点流从前序根节点开始，按前序语法展开。v2 使用单字节短 tag 降低小容器/短字符串/小整数开销，同时保持同一逻辑值只有一种规范表示：
 
 ```text
-node      := tag payload
-tag 0x00  := Null
-tag 0x01  := Bool(false)           -- 布尔无负载
-tag 0x02  := Bool(true)
-tag 0x03  := Int    payload=zigzag_varint(i64)
-tag 0x04  := Dec    payload=u64 LE（IEEE-754 位型原样，不规范化）
-tag 0x05  := Text   payload=varint(len) suffix(len)   -- 字节直接跟在流中
-tag 0x06  := Bin    payload=varint(len) suffix(len)
-tag 0x07  := Array  payload=varint(child_count) node*
-tag 0x08  := Object payload=varint(child_count) member*
+tag 0x00      := Null
+tag 0x01/0x02 := Bool(false) / Bool(true)
+tag 0x03      := Int    payload = zigzag_varint(i64)  -- 仅用于 -32..=127 之外
+tag 0x04      := Dec    payload = u64 LE（IEEE-754 位型原样）
+tag 0x05/0x06 := Text/Bin  payload = varint(len) suffix(len) -- 仅 len > 15
+tag 0x07/0x08 := Array/Object payload = varint(child_count) node* -- 仅 child_count > 15
+tag 0x09..=0x18 := 短 Text，len = tag - 0x09（0..15），payload = suffix(len)
+tag 0x19..=0x28 := 短 Bin，len = tag - 0x19（0..15），payload = suffix(len)
+tag 0x29..=0x38 := 短 Array，child_count = tag - 0x29（0..15），child node*
+tag 0x39..=0x48 := 短 Object，child_count = tag - 0x39（0..15），member*
+tag 0x49..=0xE8 := FixInt，value = tag - 0x49 - 32（-32..=127），无负载
+tag 0xE9..=0xFF := 保留非法
 member    := keyref node
 keyref    := (无 KEY_DICT) varint(len) suffix(len)
            | (有 KEY_DICT) varint(dict_index)
 ```
 
-- `tag` 仅取 `0x00..=0x08`，其余为错误。每个节点恰好产生一个 `Node`。
-- 线格式与内存 tag 映射：线格式 `0x01`/`0x02` 分别产生内存 `Bool`（`data = 0` / `data = 1`）；线格式 `0x00`、`0x03..=0x08` 与内存 `ValueTag`（0、2..=7）一一对应（见 3.1）。
-- `suffix(len)` 为 `len` 个原始字节；解码时节点表记录的偏移就是输入缓冲中该字节的绝对偏移，Text/Bin/键字节**零拷贝**指向输入。
-- **整数**：`zigzag(i64) = (i << 1) ^ (i >> 63)` 后按 u64 varint；小绝对值 1–2 字节。
-- **浮点**：按 `to_bits()` 写 8 字节小端，**位型原样保留**：`-0.0` 的符号位、`NaN` 的位型、`±Inf` 均不做规范化，编码/解码逐位往返；比较规则（`-0.0 == +0.0`、NaN 视为相等）见 6.7，不影响编码的位级忠实。
-- **长度**：`len` 为 u32（最多 4 GiB - 1）；原文中单个字符串长度须 ≤ 文档总长。
-
-节点流中各类型嵌入的 `Text`/`Bin`/键字节是天然连续的，因此解码器可把整个输入作为主缓冲，直接复用偏移——不需要单独的字符串段，也无需在解码时复制。
+- **规范化**：`-32..=127` 整数必须用 FixInt，否则 `0x03+zigzag varint`（`0x03` 编码 fixint 值返回 `InvalidStructure`）；`len≤15` 的 Text/Bin 必须用短 tag，`child_count≤15` 的容器必须用短 tag，反之为非规范形式（`InvalidStructure`）。保留区 tag 返回 `InvalidTag`。
+- 每个节点恰好产生一个 16B `Node`；`suffix(len)` 为原始字节，解码偏移直接指向输入缓冲（零拷贝）。
+- **浮点**：按 `to_bits()` 写 8 字节小端，位型原样保留（`-0.0`/NaN payload/`±Inf` 逐位往返）。
+- 长度/计数受节点流剩余字节约束；深度上限 128 不变。
 
 ### 4.4 键字典与附加段
 
-- **键字典**（按需启用）：
-  - 启用时字典段为 `varint(entry_count) (varint(len) suffix(len))*`，`dict_index` 为条目下标，按**首次出现顺序**分配（保证确定性）。
-  - **采样判定规则**：编码前采样文档前 **48 个成员键**，用 FNV-1a 哈希判断是否出现重复——
-    - `node_count < 128` → 直接内联（文档太小，字典头占比不划算）；
-    - 采样出现重复 → 启用 `KEY_DICT`，成员写 `varint(dict_index)`；
-    - 采样全部互异 → 退回**内联**（成员写 `varint(len) + bytes`），避免"每个成员一次哈希插入"的纯开销。
-    - 采样只比较哈希，假阳性只会多用字典，不影响正确性；解码器必须同时支持两种形态，因此判定规则可随实现演进。
-  - **单遍编码布局**：字典段位于节点流之后，头部 `node_len` 给出其偏移 `24 + node_len`；编码边写节点流边分配/追加字典条目（写进独立的 dict 缓冲），结束后拼到节点流尾部并回填头部，无需预扫描全部键（避免全量预扫描统计去重的额外遍历；采样规则与阈值由 M5 基准复核）。
-  - **设计意图**：无重复键文档不付字典开销（PRD FR-01.7）；重复键文档启用字典以压缩载荷体积（PRD 6.3 对照目标）。阈值与采样长度以基准数据为准。
-- **附加段**：头部声明的可选不透明字节区，长度严格校验、不参与节点寻址。**版本演进规则：新增可选段用 flags 标记 + 长度前缀，旧实现按长度跳过**：当前版本**规范编码器永不产生非空附加段**（`EXTRA` 恒为 0、`extra_len` 恒为 0）；解码器遇到 `EXTRA` 置位时按 `extra_len` 校验边界后整段跳过、不解释内容，未知 flag 位仍必须为 0。
+- **键字典**（按需启用，布局与决策同 v1）：
+  - 启用时字典段为 `varint(entry_count) (varint(len) suffix(len))*`，`dict_index` 按首次出现顺序分配（确定性）；位于节点流之后，偏移 `header_len + node_len`。
+  - **采样判定**：`node_count < 128` 直接内联；否则采样前 48 个成员键 FNV-1a 哈希，出现重复则启用字典，全互异退回内联。采样仅比较哈希，允许假阳性；解码器同时支持内联与字典两种形态。
+  - 编码边写节点流边分配/追加字典条目，结束后拼到节点流尾部并回填头部。
+- **附加段**：可选不透明字节区，解码按 `extra_len` 校验边界后跳过；规范编码器永不输出（`EXTRA=0`），未知 flags 位拒绝。
 
 ### 4.5 解码流程与校验
 
 解码是单遍迭代扫描，不递归（深 128 用定长栈，避免恶意输入导致递归栈溢出）：
 
-1. **头部校验**：长度 ≥ 24；`magic` 正确；`version == 1`；`flags` 无未知位；`reserved == 0`；`total_len == input.len()`（输入切片必须恰好是一个文档，头部声明之外的字节一律视为多余尾数据并拒绝）；各区段偏移/长度按 `total_len` 累加无溢出。
-2. **字典解析**（若 `KEY_DICT`）：字典段位于节点流之后，偏移 `24 + node_len` 由头部给出（可先于节点流随机访问）；读 `entry_count`，逐条读 `len + bytes`，登记为输入缓冲中的偏移区间 `Vec<KeyRef>`；校验条目数、长度不越出字典段。
+1. **头部校验**：长度 ≥ 10；`magic == "FHB2"`；`version == 2`；`flags` 无未知位；按 flags 读取 `dict_len`/`extra_len`（置位时必须存在且 > 0）；`header_len + node_len + dict_len + extra_len <= u32::MAX` 且恰好等于 `input.len()`；大于输入报 `Truncated`，小于输入（尾随数据）报 `InvalidStructure`。
+2. **字典解析**（若 `KEY_DICT`）：字典段偏移 `header_len + node_len` 由头部给出；读 `entry_count`，逐条读 `len + bytes`，登记为输入缓冲中的偏移区间 `Vec<KeyRef>`；校验条目数、长度不越出字典段。
 3. **节点流扫描**：维护固定栈 `StackFrame { node_idx: u32, remaining: u32, is_object: bool }`（栈深 ≤ 128，满栈再开容器即 `DepthLimit`）。每读一个节点：
    - 在 `nodes` 末尾追加 `Node`；
    - 若父为 Object，先读 `keyref`：无字典时 `len + bytes` 的绝对偏移成为该节点的 `KeyRef`（键字节在输入流内）；有字典时 `dict_index` 取已解析 `KeyRef`；越界索引报错；
-   - 读 tag 与负载，读取时全部用剩余长度做边界检查（含 varint 最少字节数、`len` 与剩余字节比较）；
-   - Array/Object 弹入新栈帧；标量则消费父帧计数；
+   - 读 tag 与负载：按 v2 tag 表解析短/长形式；校验长度/计数边界、最短 varint 与 **规范 tag 形式**（非规范长形式/short 形式返回 `InvalidStructure`）；容器计数不得超过剩余节点流字节数；
+   - Array/Object 弹入新栈帧；标量则消费父帧计数；数组连续标量使用内联快循环；
    - 帧 `remaining == 0` 时弹栈，循环直至根栈帧完成。
 4. **唯一性与规范化检查**：
    - **键唯一性**：每个 Object 的成员键在容器内必须唯一。分档规则：成员数 ≤ 8 在解析时用长度掩码 + 命中后线性字节比较增量判重；> 8 在解析结束后用可复用开放寻址 `KeySet` 校验（槽位 64 位打包 `hash32 | node_id`，哈希命中后字节精确比较，O(m) 期望时间，不排序、不出现 O(m²)）；严格校验对 2..=32 成员用栈上两两比较、>32 复用同一 `KeySet`。重复则 `DuplicateKey`。
    - varint 必须最短形式（拒绝过长编码，保证同一逻辑值只有一种字节表示）。
-   - 节点流结束位置必须恰为 `24 + node_len`，栈必须正好清空（单根、无孤儿、无截断）。
+   - 节点流结束位置必须恰为 `header_len + node_len`，栈必须正好清空（单根、无孤儿、无截断）。
    - **小根对象快路径**：根为 Object、内联键、无字典/附加段时：`node_len ≤64` 先用极紧凑栈数组（≤8 标量成员，约 200 B 栈帧）解析，命中嵌套容器/超限/错误则安全回退；`node_len ≤128` 使用带小帧栈的栈上解析器（≤32 节点、深度 ≤16）完整支持嵌套容器，仅在成功时构造精确大小 `Vec`，否则回退通用解码器以保持错误码/位置一致。`small` 语料解码分配为 2 次 / 328 B。
    - **容量预估**：解析前 peek 根容器子节点数，并校验 `child_count ≤ 剩余节点流字节数`（畸形输入不会用不可能的子节点数触发超量预分配）；节点表初始容量取 `max(基础估算, 根下界)` 并限制在 8M 条目内，超过后按已观测的字节/条目比在冷路径 `reserve_exact` 一次；键表在首次内联键或字典解析时按根对象成员数/字典条目数精确预留。大文档（如 64 MB 语料）解码分配次数 ≤3。
    - **宽根对象校验快捷路径**：`decode` 对无字典宽内联根对象在线索化：若整个键表恰好只含根对象的成员键（`keys.len() == root_child_count`），直接对键表做哈希判重（无节点遍历/键索引间接寻址）；否则按根对象节点校验或通用宽对象扫描校验。哈希为确定性 32 位混合哈希，哈希命中仍逐字节精确比较，保证正确性。
 5. **构造 `Doc`**：`nodes`、`keys` 移入 `Store`；借用解码把输入切片放入 `store.borrowed`（`owned` 为空），完成。
 
-分配预算（设计约定：≤ 4 次）：`nodes` 一次（增长时冷路径最多一次）、`keys` 至多一次、字典 `Vec` 至多一次、宽对象唯一性 `KeySet` 槽位至多一次（同一文档多个宽对象共享复用同一槽位缓冲）；小根对象快路径为 2 次（nodes+keys）或 1 次（空对象）。对 ≤4 KiB 的小节点流按「每键成员至少 2 字节」上界估算键表容量（键表初值取 `node_len/2+8`，节点表取 `node_len/8+8` 且与根下界取大），保证嵌套宽对象等对象密集小文档的 nodes/keys 不重复增长、总分配 ≤4 次；更大节点流仍按根节点 peeking 与观测字节/条目比增长。不分配任何字符串副本。畸形输入的可放大分配上界：初始预分配受输入节点流长度与 8M 节点上限共同约束（不可能的子节点数在 peek 阶段即忽略并交由主循环报错），增长仅按已观测字节/条目比在冷路径发生；`tests/alloc_count.rs` 对小输入声明巨大根子节点数的数组/对象验证分配 ≤4 KiB，并验证嵌套宽对象 ≤4 次分配。当前不新增可配置内存配额公开 API（避免扩大 API 面）；若后续有严格租户内存预算需求，再通过独立 ADR 评估可选 `DecodeLimits` 路径。
+分配预算（设计约定：≤ 4 次）：`nodes` 一次（增长时冷路径最多一次）、`keys` 至多一次、字典 `Vec` 至多一次、宽对象唯一性 `KeySet` 槽位至多一次（同一文档多个宽对象共享复用同一槽位缓冲）；小根对象快路径为 2 次（nodes+keys）或 1 次（空对象）。对 ≤4 KiB 的小节点流按「每键成员至少 2 字节」上界估算键表容量（键表初值取 `node_len/2+8`，节点表取 `node_len/8+8` 且与根下界取大），保证嵌套宽对象等对象密集小文档的 nodes/keys 不重复增长、总分配 ≤4 次；更大节点流仍按根节点 peeking 与观测字节/条目比增长。不分配任何字符串副本。畸形输入的可放大分配上界：初始预分配受输入节点流长度与 8M 节点上限共同约束（不可能的子节点数在 peek 阶段即忽略并交由主循环报错），增长仅按已观测字节/条目比在冷路径发生；`tests/alloc_count.rs` 对小输入声明巨大根子节点数的数组/对象验证分配 ≤4 KiB，并验证嵌套宽对象 ≤4 次分配。已提供可选 `DecodeLimits { max_nodes, max_keys, max_alloc_bytes }` 与 `decode_with_limits` / `decode_owned_with_limits`（见 [ADR 0002](adr/0002-decode-limits.md)）：默认不限制且不影响无限制热路径；有限制路径在 push/增长/宽对象校验 scratch 前检查预算并返回 `LimitExceeded`。`tests/limits.rs` 覆盖边界与畸形输入。
 
 `decode_owned(Vec<u8>)`：同上流程，结束后将输入 `Vec` 移入 `store.owned`（`borrowed` 为空），偏移不变（偏移而非指针，见 3.4）。
 
@@ -352,21 +358,21 @@ keyref    := (无 KEY_DICT) varint(len) suffix(len)
 
 1. 文档由构造/解码保证不变量（可选调试校验）；检查总输出大小 ≤ `u32::MAX`。
 2. **采样判定字典**：按 4.4 规则采样前 48 个成员键（FNV-1a 哈希判重），且 `node_count < 128` 时直接内联；不做全量预扫描。
-3. 写入占位头部，写节点流：前序遍历 `nodes`，按 tag 写记录；Text 先确认已通过 UTF-8 校验（`TEXT_VALIDATED` 为真则跳过，否则现场校验；失败返回 `InvalidUtf8`），再写 `varint(len)+bytes`；容器写 `child_count`。成员节点前写键引用：启用字典时首次出现的键分配 `dict_index` 并把 `(len, bytes)` 追加进独立 dict 缓冲，成员写 `varint(dict_index)`；否则内联 `varint(len)+bytes`。
-4. 将 dict 缓冲追加到节点流之后（`dict_len` 区段），再回填头部各字段（`node_len`、`dict_len`、`total_len`、flags）；截断/复用输出缓冲。输出缓冲可复用：`encode_fhbin_into(&mut Vec<u8>)` 清空保留容量（FR-01 性能要求）。
+3. 写入 10/14 字节 v2 头部占位（按是否启用字典决定），写节点流：前序遍历 `nodes`，按规范短/长 tag 表写记录（FixInt/短 Text/Bin/短 Array/Object 优先，长形式仅用于范围外）；Text 先通过 UTF-8 校验（`TEXT_VALIDATED` 可用时跳过），失败返回 `InvalidUtf8`。成员节点前写键引用：字典模式首次出现键分配 `dict_index` 并追加 `(len, bytes)` 到独立 dict 缓冲，成员写 `varint(dict_index)`；否则内联 `varint(len)+bytes`。
+4. 将 dict 缓冲追加到节点流之后（`dict_len` 区段），回填头部 `node_len`/`dict_len`（不写 `total_len`/`reserved`）；输出缓冲可复用：`encode_fhbin_into(&mut Vec<u8>)` 清空保留容量。
 5. 编码结果确定：无随机、无 hash 顺序影响（键字典顺序为首次出现顺序，非哈希序）。
 
 子节点子树编码（FR-02.4）：对 `NodeView` 执行同样的编码但以该节点为根、重新生成独立 FhBin 文档；其偏移仍指向同一底层缓冲，因此无需先克隆子树。
 
 ### 4.7 零拷贝与所有权对应关系
 
-| 场景 | `primary` | `aux` | 拷贝内容 |
-|---|---|---|---|
-| `decode(&'a [u8])` | `Borrowed(input)` | 空 | 仅节点表/键表（结构数组） |
-| `decode_owned(Vec<u8>)` | `Owned(input)` | 空 | 仅节点表/键表 |
-| `DocBuilder::with_source(src)` + 全借出写入 | `Borrowed(src)` | 空（或仅复制项） | 节点表/键表 |
-| `DocBuilder` 普通写入 / `DocMut` | `Owned` | 空 | 字节复制进自有缓冲 |
-| `Doc::to_owned()` | `Owned` | 复制 | 整体复制 |
+| 场景 | `Store.owned` | `Store.borrowed` | `Store.aux` | 拷贝内容 |
+|---|---|---|---|---|
+| `decode(&'a [u8])` | 空 | `input` | 空 | 仅节点表/键表（结构数组） |
+| `decode_owned(Vec<u8>)` | 输入 `Vec` | 空 | 空 | 仅节点表/键表 |
+| `DocBuilder::with_source(src)` + 全借出写入 | 空 | `src` | 空（或仅复制项） | 节点表/键表；复制项进 `aux` |
+| `DocBuilder` 普通写入 / `DocMut` | 字节缓冲 | 空 | 空 | 节点表/键表；字节追加自有缓冲 |
+| `Doc::to_owned()` | 复制主字节 | 空 | 复制 | 整体复制 |
 
 ## 5. 公开 API 设计要点
 
@@ -427,6 +433,16 @@ impl DocMut {
     pub fn insert_int(&mut self, object: NodeId, key: &[u8], value: i64) -> Result<(), Error>;
     pub fn insert_dec(&mut self, object: NodeId, key: &[u8], value: f64) -> Result<(), Error>;
     pub fn insert_bool(&mut self, object: NodeId, key: &[u8], value: bool) -> Result<(), Error>;
+    pub fn set_text(&mut self, parent: NodeId, pos: usize, value: &str) -> Result<(), Error>;
+    pub fn set_bytes(&mut self, parent: NodeId, pos: usize, value: &[u8]) -> Result<(), Error>;
+    pub fn set_int(&mut self, parent: NodeId, pos: usize, value: i64) -> Result<(), Error>;
+    pub fn set_dec(&mut self, parent: NodeId, pos: usize, value: f64) -> Result<(), Error>;
+    pub fn set_bool(&mut self, parent: NodeId, pos: usize, value: bool) -> Result<(), Error>;
+    pub fn set_path_text(&mut self, path: &str, value: &str) -> Result<(), Error>;
+    pub fn set_path_bytes(&mut self, path: &str, value: &[u8]) -> Result<(), Error>;
+    pub fn set_path_int(&mut self, path: &str, value: i64) -> Result<(), Error>;
+    pub fn set_path_dec(&mut self, path: &str, value: f64) -> Result<(), Error>;
+    pub fn set_path_bool(&mut self, path: &str, value: bool) -> Result<(), Error>;
     pub fn remove(&mut self, parent: NodeId, pos: usize) -> Result<(), Error>;
     pub fn remove_key(&mut self, object: NodeId, key: &[u8]) -> Result<(), Error>;
     pub fn take(&mut self, parent: NodeId, pos: usize) -> Result<Value, Error>;
@@ -579,11 +595,11 @@ API 细节约定：
 
 基准已落地并可复现（`cargo bench`，固定语料，单线程，`--release`/bench profile：`lto="thin"`、`codegen-units=1`，7 次测量取中位数；完整环境、版本与结果见 `bench/results/latest.json` 与 `bench/results/baseline.json`，可读汇总见 `docs/BENCHMARK_REPORT.md`）。本机参考环境：Apple M5 Max / 128 GiB / macOS Darwin 27.0.0 / rustc 1.95.0。
 
-PRD 6.2 全部指标达到达标线（AC-08）：典型文档 FhBin 编码 **3.82 GB/s**（复用 3.81 GB/s；达标线 ≥1.0，目标 ≥2.0）；解码 **256.3 M nodes/s**、3.47 GB/s（达标线 ≥200 M nodes/s 且 ≥2.4 GB/s，目标 ≥250 M nodes/s）；8 成员键查找 ~8.9 ns、大对象索引查找 ~7.9 ns、顺序遍历 ~8,169 M nodes/s、子树跳过 ~0.24 ns、标量取值 ~0.25 ns、小数组随机访问 ~1.5 ns；`DocMut` 构造 **17.0 M 对象/s**、`DocBuilder` 新建 **17.3 M 对象/s**、复用 **35.5 M 对象/s**，全部达到目标。
+PRD 6.2 全部指标达到达标线（AC-08）：典型文档 FhBin v2 编码 **3.76 GB/s**（复用 3.75 GB/s；达标线 ≥1.0，目标 ≥2.0）；解码 **270.4 M nodes/s**、3.57 GB/s（达标线 ≥200 M nodes/s 且 ≥2.4 GB/s，目标 ≥250 M nodes/s）；8 成员键查找 ~9.2 ns、大对象索引查找 ~8.2 ns、顺序遍历 ~8,091 M nodes/s、子树跳过 ~0.28 ns、标量取值 ~0.24 ns、小数组随机访问 ~1.7 ns；`DocMut` 构造 **17.3 M 对象/s**、`DocBuilder` 新建 **17.9 M 对象/s**、复用 **37.7 M 对象/s**，全部达到目标。
 
-PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与进程，全部取三者最优数）：编码吞吐比中位 **1.464×**（达标 ≥0.90×，目标 ≥1.00×）、解码吞吐比中位 **3.291×**（达标 ≥1.50×，目标 ≥2.00×）；高键重复语料载荷为最优实现的 **0.270×**（减少 73.0%）；其余语料载荷比中位 **1.011**（达标 ≤1.05；`deep_nested` 2.178 为 v1 不引入内联短容器/小整数变体的已决取舍）；小文档编码/解码延迟加速 **1.685× / 1.516×**（目标均 ≥1.20×）；所有单个语料编码吞吐比 ≥1.159×。EiData 同进程对标详见 `docs/BENCHMARK_REPORT.md`：多数语料编码/解码达到或超过 EiData（`strings_1m` 编 1.18×/解 1.21×、`wide_10k` 解 1.16×、`config_1m` 编 1.20×、`large_*` 编码 1.22×~1.23×、`small` 解码 1.21× / 328 B），`wide_10k` 编码 0.995× 与 `large_8m`/`large_64m` 解码约 0.98×/0.99× 处于测量波动边界（均略低于 1.0×）。
+PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与进程，全部取三者最优数）：编码吞吐比中位 **1.302×**（达标 ≥0.90×，目标 ≥1.00×）、解码吞吐比中位 **3.846×**（达标 ≥1.50×，目标 ≥2.00×）；高键重复语料载荷为最优实现的 **0.238×**（减少 76.2%）；其余语料载荷比中位 **1.004**（达标 ≤1.05；`deep_nested` 1.093 为 v2 残余取舍）；小文档编码/解码延迟加速 **1.528× / 1.710×**（目标均 ≥1.20×）；所有单个语料编码吞吐比 ≥1.052×、解码 ≥1.364×。EiData 同进程对标（3-run median）见 `docs/BENCHMARK_REPORT.md`：v2 载荷 `small` -23%、`config_1m` -11%、`large_*` -11%；`strings_1m`/`wide_10k` 编解码 1.17×/1.36×、1.15×/1.17×，`config/large` 编码 1.26×~1.27×、解码 1.07×~1.20×，`small` 解码 1.28×（328 B / 2 次），`strings_1m` 解码分配 288 KB；仅 `ints_100k` 编码约 0.881× 仍有小幅残余差距。
 
-**分配约束**：访问热路径零分配（不构造临时 `Vec`/`String`/`Error` 的堆数据）；解码 ≤ 4 次（由 `tests/alloc_count.rs` 的计数分配器对典型文档、字典文档、8000 键宽对象、>1M 节点大文档、小嵌套对象与畸形超大根计数验证）；实现按根节点 peeking 与观测字节/条目比预估初始容量，宽对象唯一性校验复用开放寻址 `KeySet`/根键表直查；编码按节点数与字节负载预估输出容量避免字符串密集/宽对象重分配，字典缓存命中使用短键内联比较避免 `bcmp` 调用，动态字节写入使用分块内联存储辅助函数；`bench/check_regression.py` 固化基线与回归门禁，CI 在无外部 EiData 仓库时显式跳过 EiData 段。
+**分配约束**：访问热路径零分配；解码 ≤ 4 次（`tests/alloc_count.rs` 覆盖典型/字典/8000 键宽对象/>1M 节点/嵌套宽对象/畸形巨大根计数/混合借出源）；`DecodeLimits` 可在不受信任输入场景限制节点/键/逻辑分配字节上限（默认不限制且走无额外分支路径）；编码按节点数与字节负载预估输出容量，动态字节写入使用分块 helper，字典缓存命中短键内联比较；`bench/check_regression.py`、`bench/run_eidata_compare_median.py` 与 `bench/run_bench_gate.sh` 固化基线与回归门禁，CI 在无外部 EiData 仓库时显式跳过 EiData 段。
 
 ## 9. 测试与基准计划
 
@@ -591,7 +607,7 @@ PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与�
 
 - **单元测试**：每个模块内部的边界与算法测试（varint 极值/最短性、位域打包、路径解析、数值解析溢出与边界、哈希一致性）。
 - **属性/往返测试**：随机生成文档（各类型、深浅嵌套、宽对象、空容器、标量根、转义/非 UTF-8 键、非法 UTF-8 文本）→ encode → decode → 与原文等价；再编码字节完全一致（确定性）。equivalence 按 PRD 比较规则（含顺序无关/顺序相关）。
-- **畸形输入/模糊测试**：对合法编码做截断、位翻转、长度篡改、错误版本/标志、重复键、超深嵌套、越界偏移、非最短 varint、尾随数据；断言返回 `Err`、不 panic、无越界（`tests/fhbin.rs` 与确定性种子 `tests/fuzz_smoke.rs` 覆盖随机字节/变异/结构化畸形）。`tests/golden.rs` 锁定 FhBin v1 内联与字典两种向量字节；`tests/alloc_count.rs` 覆盖小对象/宽对象/大文档/畸形分配预算。
+- **畸形输入/模糊测试**：对合法编码做截断、位翻转、长度篡改、错误版本/标志、重复键、超深嵌套、越界偏移、非最短 varint、尾随数据；断言返回 `Err`、不 panic、无越界（`tests/fhbin.rs` 与确定性种子 `tests/fuzz_smoke.rs` 覆盖随机字节/变异/结构化畸形）。`tests/golden.rs` 锁定 FhBin v2 内联与字典两种 golden 字节向量（非规范 tag 拒绝由 `tests/fhbin.rs` 覆盖）；`tests/alloc_count.rs` 覆盖小对象/宽对象/大文档/畸形分配预算。
 - **编辑/构造器测试**：每个编辑操作前后不变量（validate 全通过）、顺序、子树整体移除、失败不改变状态；`DocBuilder` 与 `DocMut` 构造同构文档结果一致（AC-06）；借出式写入的偏移正确性与 `source` 越界拒绝。
 - **性能基准**：固定语料（典型配置、大文档、宽对象、深层嵌套、数值密集、字符串密集）；`--release`、`lto="thin"`、`codegen-units=1`、单线程；多次取中位数结果写 `bench/results/latest.json`；对 4 个待补项先建基准再实现优化。
 - **分配测试**：访问热路径零分配、解码 ≤ 4 次分配、复用构造零新分配（可用计数分配器在测试构建中验证）。
