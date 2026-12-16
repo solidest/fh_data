@@ -307,10 +307,29 @@ pub(crate) fn encode_new(view: View<'_>, root: NodeId) -> Result<Vec<u8>> {
     // mid-encode. `aux` is the copied payload when a borrowed source is mixed
     // in; when empty, `primary` is the owned/decoded byte payload.
     let node_est = view.nodes.len().saturating_mul(16).saturating_add(64);
-    let data_len = if view.aux.is_empty() {
+    let data_len = if view.primary.is_empty() {
+        view.aux.len()
+    } else if view.aux.is_empty() {
         view.primary.len()
     } else {
-        view.aux.len()
+        // Mixed borrowed-source document: sum live text/bin payload and key
+        // bytes across both buffers instead of sizing only from `aux` (which
+        // would ignore large borrowed payloads in `primary`).
+        let mut live = 0usize;
+        for node in view.nodes {
+            match node.tag() {
+                ValueTag::Text | ValueTag::Bin => {
+                    live = live.saturating_add(node.len() as usize);
+                }
+                _ => {}
+            }
+            if node.key != NO_KEY {
+                if let Some(k) = view.node_key_bytes(*node) {
+                    live = live.saturating_add(k.len());
+                }
+            }
+        }
+        live
     };
     let data_est = data_len
         .saturating_add(view.nodes.len().saturating_mul(4))

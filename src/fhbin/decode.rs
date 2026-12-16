@@ -520,13 +520,29 @@ pub(crate) fn decode_into(input: &[u8]) -> Result<(Vec<Node>, Vec<KeyRef>)> {
     } else {
         (0, 0)
     };
-    let initial_nodes = initial_decode_capacity(node_len_us)
-        .max(root_lower_nodes)
-        .min(1 << 23);
-    let initial_keys = if root_object_children > 0 {
-        root_object_children.clamp(32, 1 << 20)
+    let base_cap = initial_decode_capacity(node_len_us);
+    // Small node streams are often object-heavy (nested wide objects) where
+    // the byte stream carries at least two bytes per keyed member. Sizing
+    // from this cheap bound avoids repeated table growth while keeping
+    // absolute preallocation bounded for <=4 KiB streams.
+    let (initial_nodes, initial_keys) = if node_len_us <= 4096 {
+        let nodes_est = (node_len_us / 8).saturating_add(8).clamp(32, 1 << 20);
+        let keys_est = (node_len_us / 2).saturating_add(8).clamp(32, 1 << 20);
+        let nodes = base_cap.max(root_lower_nodes).max(nodes_est).min(1 << 23);
+        let keys = if root_object_children > 0 {
+            root_object_children.max(keys_est).clamp(32, 1 << 20)
+        } else {
+            keys_est
+        };
+        (nodes, keys)
     } else {
-        initial_decode_capacity(node_len_us)
+        let nodes = base_cap.max(root_lower_nodes).min(1 << 23);
+        let keys = if root_object_children > 0 {
+            root_object_children.clamp(32, 1 << 20)
+        } else {
+            base_cap.min(1 << 20)
+        };
+        (nodes, keys)
     };
     let mut nodes: Vec<Node> = Vec::with_capacity(initial_nodes);
     let mut frames = [EMPTY_FRAME; 128];

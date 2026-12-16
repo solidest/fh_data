@@ -328,6 +328,40 @@ fn allocation_budgets() {
     );
     assert!(wide_dec == wide);
 
+    // --- Nested wide objects decode: <= 4 allocations (shared scratch) ---
+    let mut nwb = DocBuilder::new();
+    nwb.begin_array().unwrap();
+    for obj in 0..2u32 {
+        nwb.begin_object().unwrap();
+        for i in 0..50u32 {
+            nwb.key(format!("k{}_{i:02}", if obj == 0 { "a" } else { "b" }).as_bytes())
+                .unwrap();
+            nwb.int(i as i64).unwrap();
+        }
+        nwb.end_object().unwrap();
+    }
+    nwb.end_array().unwrap();
+    let nested_wide = nwb.finish().unwrap();
+    let nw_bytes = nested_wide.encode_fhbin().unwrap();
+    let (nw_dec, n) = measure(|| decode(&nw_bytes).unwrap());
+    assert!(n <= 4, "nested wide decode allocations {n} > 4");
+    assert!(nw_dec == nested_wide);
+    nw_dec.validate_strict().unwrap();
+
+    // --- Mixed borrowed-source encode does not size from whole source ---
+    let source = vec![b'x'; 100_000];
+    let mut bb = DocBuilder::with_source(&source);
+    bb.begin_object().unwrap();
+    bb.key(b"k").unwrap();
+    bb.str_borrowed(&source[10..14]).unwrap();
+    bb.end_object().unwrap();
+    let borrowed_doc = bb.finish().unwrap();
+    let (_, enc_bytes) = measure_alloc_bytes(|| borrowed_doc.encode_fhbin().unwrap().len());
+    assert!(
+        enc_bytes <= 2048,
+        "mixed borrowed encode allocated {enc_bytes} B from 100 KB source"
+    );
+
     // --- Large (>1M nodes) decode: <= 4 allocations, <= 2x node bytes ---
     const LARGE: usize = 1_050_000;
     let mut stream = Vec::with_capacity(LARGE * 3 + 8);

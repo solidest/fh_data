@@ -419,3 +419,60 @@ fn ac09_wide_decode_validation_paths() {
         ErrorCode::DuplicateKey
     );
 }
+
+#[test]
+fn ac09_multiple_wide_objects_key_uniqueness() {
+    // Regression: two wide objects (>32 members) in one document share key
+    // "a"; the second object grows the validation table and must not see
+    // stale slots from the first object.
+    let mut b = DocBuilder::new();
+    b.begin_array().unwrap();
+    b.begin_object().unwrap();
+    b.key(b"a").unwrap();
+    b.int(1).unwrap();
+    for i in 0..32 {
+        b.key(format!("x{i:02}").as_bytes()).unwrap();
+        b.int(i).unwrap();
+    }
+    b.end_object().unwrap();
+    b.begin_object().unwrap();
+    b.key(b"a").unwrap();
+    b.int(2).unwrap();
+    for i in 0..48 {
+        b.key(format!("y{i:02}").as_bytes()).unwrap();
+        b.int(i).unwrap();
+    }
+    b.end_object().unwrap();
+    b.end_array().unwrap();
+    let doc = b.finish().unwrap();
+    doc.validate_strict().unwrap();
+    let bytes = doc.encode_fhbin().unwrap();
+    let decoded = decode(&bytes).unwrap();
+    decoded.validate_strict().unwrap();
+    decoded.to_mut().unwrap().validate_strict().unwrap();
+    assert!(decoded == doc);
+}
+
+#[test]
+fn ac09_wide_keys_with_middle_gap_bytes() {
+    // Keys of length 26 differ only in bytes 16..18 (between full 8-byte
+    // chunks and the trailing chunk); hashing must cover those bytes.
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    for i in 0..600u32 {
+        let mut key = [b'a'; 26];
+        key[16] = (i & 0xff) as u8;
+        key[17] = (i >> 8) as u8;
+        for (j, slot) in key[18..].iter_mut().enumerate() {
+            *slot = b'z' + (j as u8 % 4);
+        }
+        b.key(key).unwrap();
+        b.int(i as i64).unwrap();
+    }
+    b.end_object().unwrap();
+    let doc = b.finish().unwrap();
+    let bytes = doc.encode_fhbin().unwrap();
+    let decoded = decode(&bytes).unwrap();
+    assert!(decoded == doc);
+    decoded.validate_strict().unwrap();
+}

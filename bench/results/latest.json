@@ -19,82 +19,82 @@
       "threads": "single-threaded",
       "uname": "Darwin baideMacBook-Pro.local 27.0.0 Darwin Kernel Version 27.0.0: Tue Aug 11 21:06:40 PDT 2026; root:xnu-13432.1.9~1/RELEASE_ARM64_T6050 arm64"
     },
-    "generated_unix_secs": 1797419923,
+    "generated_unix_secs": 1797421186,
     "method": "single-threaded release bench, 7 samples, median; fixed corpora",
     "metrics": {
       "docbuilder_new_mobjects_per_s": {
         "goal": 15.0,
         "pass": true,
         "pass_line": 10.0,
-        "value": 16.589
+        "value": 17.317
       },
       "docbuilder_reuse_mobjects_per_s": {
         "goal": 25.0,
         "pass": true,
         "pass_line": 15.0,
-        "value": 35.211
+        "value": 35.504
       },
       "docmut_construct_mobjects_per_s": {
         "goal": 15.0,
         "pass": true,
         "pass_line": 10.0,
-        "value": 16.493
+        "value": 17.031
       },
       "fhbin_decode_mnodes_per_s": {
-        "decode_gbs": 3.5,
+        "decode_gbs": 3.474,
         "decode_gbs_pass_line": 2.4,
         "goal": 250.0,
-        "ns_per_decode": 34853.299,
+        "ns_per_decode": 35120.806,
         "pass": true,
         "pass_line": 200.0,
-        "value": 258.254
+        "value": 256.287
       },
       "fhbin_encode_gbs": {
         "goal": 2.0,
         "pass": true,
         "pass_line": 1.0,
-        "reuse_gbs": 3.755,
-        "reuse_ns_per_call": 32490.0,
-        "value": 3.772
+        "reuse_gbs": 3.807,
+        "reuse_ns_per_call": 32048.801,
+        "value": 3.815
       },
       "key_lookup_8_ns": {
         "goal": 12.0,
         "pass": true,
         "pass_line": 25.0,
-        "value": 8.521
+        "value": 8.876
       },
       "key_lookup_large_indexed_ns": {
         "goal": 40.0,
         "pass": true,
         "pass_line": 80.0,
-        "value": 8.092
+        "value": 7.945
       },
       "scalar_get_ns": {
         "goal": 1.0,
         "pass": true,
         "pass_line": 2.0,
-        "value": 0.251
+        "value": 0.248
       },
       "sequential_traversal_mnodes_per_s": {
         "pass": true,
         "pass_line": 150.0,
-        "value": 7988.758
+        "value": 8168.686
       },
       "small_array_random_access_ns": {
         "goal": 8.0,
         "pass": true,
         "pass_line": 15.0,
-        "value": 1.796
+        "value": 1.484
       },
       "subtree_skip_ns": {
         "goal": 5.0,
         "pass": true,
         "pass_line": 10.0,
-        "value": 0.251
+        "value": 0.243
       },
       "wide_object_batch_insert_5000": {
-        "members_per_s_millions": 0.169,
-        "ns_per_batch": 29566500.0
+        "members_per_s_millions": 0.186,
+        "ns_per_batch": 26915459.0
       }
     },
     "reproduce": "cargo bench"
@@ -105,343 +105,343 @@
       "deep_nested": {
         "corpus_name": "deep_nested",
         "fh_data": {
-          "decode_gbs_logical": 0.022,
-          "decode_gbs_payload": 0.42,
-          "decode_ns": 554.891,
-          "encode_gbs_logical": 0.035,
-          "encode_gbs_payload": 0.685,
-          "encode_ns": 339.926,
+          "decode_gbs_logical": 0.023,
+          "decode_gbs_payload": 0.449,
+          "decode_ns": 518.474,
+          "encode_gbs_logical": 0.039,
+          "encode_gbs_payload": 0.767,
+          "encode_ns": 303.834,
           "payload_bytes": 233.0
         },
         "ratios_vs_mp_best": {
-          "decode_latency_speedup": 3.623,
-          "decode_logical_ratio": 3.623,
-          "decode_payload_ratio": 7.89,
-          "encode_latency_speedup": 1.707,
-          "encode_logical_ratio": 1.707,
-          "encode_payload_ratio": 3.716,
+          "decode_latency_speedup": 4.025,
+          "decode_logical_ratio": 4.025,
+          "decode_payload_ratio": 8.765,
+          "encode_latency_speedup": 1.888,
+          "encode_logical_ratio": 1.888,
+          "encode_payload_ratio": 4.112,
           "payload_size_ratio": 2.178
         },
         "raw_logical_bytes": 12.0,
         "rmp_serde": {
           "decode_gbs_logical": 0.005,
-          "decode_gbs_payload": 0.043,
-          "decode_ns": 2487.877,
+          "decode_gbs_payload": 0.044,
+          "decode_ns": 2453.059,
           "encode_gbs_logical": 0.012,
-          "encode_gbs_payload": 0.111,
-          "encode_ns": 963.504,
+          "encode_gbs_payload": 0.11,
+          "encode_ns": 974.283,
           "payload_bytes": 107.0
         },
         "rmpv": {
           "decode_gbs_logical": 0.004,
           "decode_gbs_payload": 0.039,
-          "decode_ns": 2721.989,
+          "decode_ns": 2729.212,
           "encode_gbs_logical": 0.015,
           "encode_gbs_payload": 0.134,
-          "encode_ns": 801.133,
+          "encode_ns": 796.868,
           "payload_bytes": 107.0
         },
         "zerompk": {
           "decode_gbs_logical": 0.006,
-          "decode_gbs_payload": 0.053,
-          "decode_ns": 2010.547,
+          "decode_gbs_payload": 0.051,
+          "decode_ns": 2086.85,
           "encode_gbs_logical": 0.021,
-          "encode_gbs_payload": 0.184,
-          "encode_ns": 580.156,
+          "encode_gbs_payload": 0.186,
+          "encode_ns": 573.752,
           "payload_bytes": 107.0
         }
       },
       "numeric_dense": {
         "corpus_name": "numeric_dense",
         "fh_data": {
-          "decode_gbs_logical": 3.845,
-          "decode_gbs_payload": 2.011,
-          "decode_ns": 1040.25,
-          "encode_gbs_logical": 4.134,
-          "encode_gbs_payload": 2.162,
-          "encode_ns": 967.538,
+          "decode_gbs_logical": 3.734,
+          "decode_gbs_payload": 1.953,
+          "decode_ns": 1071.193,
+          "encode_gbs_logical": 4.999,
+          "encode_gbs_payload": 2.614,
+          "encode_ns": 800.203,
           "payload_bytes": 2092.0
         },
         "ratios_vs_mp_best": {
-          "decode_latency_speedup": 2.157,
-          "decode_logical_ratio": 2.157,
-          "decode_payload_ratio": 2.305,
-          "encode_latency_speedup": 1.035,
-          "encode_logical_ratio": 1.035,
-          "encode_payload_ratio": 1.105,
+          "decode_latency_speedup": 2.049,
+          "decode_logical_ratio": 2.049,
+          "decode_payload_ratio": 2.189,
+          "encode_latency_speedup": 1.224,
+          "encode_logical_ratio": 1.224,
+          "encode_payload_ratio": 1.308,
           "payload_size_ratio": 1.068
         },
         "raw_logical_bytes": 4000.0,
         "rmp_serde": {
-          "decode_gbs_logical": 1.154,
-          "decode_gbs_payload": 0.565,
-          "decode_ns": 3466.465,
-          "encode_gbs_logical": 2.138,
-          "encode_gbs_payload": 1.046,
-          "encode_ns": 1871.184,
+          "decode_gbs_logical": 1.165,
+          "decode_gbs_payload": 0.57,
+          "decode_ns": 3432.563,
+          "encode_gbs_logical": 2.133,
+          "encode_gbs_payload": 1.044,
+          "encode_ns": 1874.878,
           "payload_bytes": 1958.0
         },
         "rmpv": {
-          "decode_gbs_logical": 1.521,
-          "decode_gbs_payload": 0.745,
-          "decode_ns": 2629.194,
-          "encode_gbs_logical": 3.15,
-          "encode_gbs_payload": 1.542,
-          "encode_ns": 1269.999,
+          "decode_gbs_logical": 1.57,
+          "decode_gbs_payload": 0.768,
+          "decode_ns": 2548.258,
+          "encode_gbs_logical": 3.187,
+          "encode_gbs_payload": 1.56,
+          "encode_ns": 1255.234,
           "payload_bytes": 1958.0
         },
         "zerompk": {
-          "decode_gbs_logical": 1.782,
-          "decode_gbs_payload": 0.872,
-          "decode_ns": 2244.329,
-          "encode_gbs_logical": 3.996,
-          "encode_gbs_payload": 1.956,
-          "encode_ns": 1000.934,
+          "decode_gbs_logical": 1.823,
+          "decode_gbs_payload": 0.892,
+          "decode_ns": 2194.356,
+          "encode_gbs_logical": 4.083,
+          "encode_gbs_payload": 1.999,
+          "encode_ns": 979.587,
           "payload_bytes": 1958.0
         }
       },
       "repeated_keys": {
         "corpus_name": "repeated_keys",
         "fh_data": {
-          "decode_gbs_logical": 4.356,
-          "decode_gbs_payload": 1.107,
-          "decode_ns": 5991.424,
-          "encode_gbs_logical": 4.492,
-          "encode_gbs_payload": 1.141,
-          "encode_ns": 5810.27,
+          "decode_gbs_logical": 4.08,
+          "decode_gbs_payload": 1.037,
+          "decode_ns": 6396.642,
+          "encode_gbs_logical": 4.401,
+          "encode_gbs_payload": 1.118,
+          "encode_ns": 5931.13,
           "payload_bytes": 6631.0
         },
         "ratios_vs_mp_best": {
-          "decode_latency_speedup": 3.901,
-          "decode_logical_ratio": 3.901,
-          "decode_payload_ratio": 1.055,
-          "encode_latency_speedup": 1.367,
-          "encode_logical_ratio": 1.367,
-          "encode_payload_ratio": 0.37,
+          "decode_latency_speedup": 3.645,
+          "decode_logical_ratio": 3.645,
+          "decode_payload_ratio": 0.986,
+          "encode_latency_speedup": 1.464,
+          "encode_logical_ratio": 1.464,
+          "encode_payload_ratio": 0.396,
           "payload_size_ratio": 0.27
         },
         "raw_logical_bytes": 26100.0,
         "rmp_serde": {
-          "decode_gbs_logical": 0.554,
-          "decode_gbs_payload": 0.521,
-          "decode_ns": 47069.438,
-          "encode_gbs_logical": 1.333,
-          "encode_gbs_payload": 1.252,
-          "encode_ns": 19581.532,
+          "decode_gbs_logical": 0.525,
+          "decode_gbs_payload": 0.493,
+          "decode_ns": 49747.09,
+          "encode_gbs_logical": 1.356,
+          "encode_gbs_payload": 1.274,
+          "encode_ns": 19248.476,
           "payload_bytes": 24519.0
         },
         "rmpv": {
-          "decode_gbs_logical": 0.573,
+          "decode_gbs_logical": 0.574,
           "decode_gbs_payload": 0.539,
-          "decode_ns": 45523.874,
-          "encode_gbs_logical": 2.508,
-          "encode_gbs_payload": 2.356,
-          "encode_ns": 10406.524,
+          "decode_ns": 45505.216,
+          "encode_gbs_logical": 2.547,
+          "encode_gbs_payload": 2.393,
+          "encode_ns": 10246.51,
           "payload_bytes": 24519.0
         },
         "zerompk": {
-          "decode_gbs_logical": 1.117,
-          "decode_gbs_payload": 1.049,
-          "decode_ns": 23369.892,
-          "encode_gbs_logical": 3.286,
-          "encode_gbs_payload": 3.087,
-          "encode_ns": 7943.351,
+          "decode_gbs_logical": 1.119,
+          "decode_gbs_payload": 1.052,
+          "decode_ns": 23315.502,
+          "encode_gbs_logical": 3.007,
+          "encode_gbs_payload": 2.825,
+          "encode_ns": 8680.73,
           "payload_bytes": 24519.0
         }
       },
       "small_doc": {
         "corpus_name": "small_doc",
         "fh_data": {
-          "decode_gbs_logical": 0.926,
-          "decode_gbs_payload": 1.318,
-          "decode_ns": 56.125,
-          "encode_gbs_logical": 0.753,
-          "encode_gbs_payload": 1.072,
-          "encode_ns": 69.027,
+          "decode_gbs_logical": 0.918,
+          "decode_gbs_payload": 1.306,
+          "decode_ns": 56.642,
+          "encode_gbs_logical": 0.775,
+          "encode_gbs_payload": 1.103,
+          "encode_ns": 67.093,
           "payload_bytes": 74.0
         },
         "ratios_vs_mp_best": {
-          "decode_latency_speedup": 1.504,
-          "decode_logical_ratio": 1.504,
-          "decode_payload_ratio": 2.42,
-          "encode_latency_speedup": 1.563,
-          "encode_logical_ratio": 1.563,
-          "encode_payload_ratio": 2.514,
+          "decode_latency_speedup": 1.516,
+          "decode_logical_ratio": 1.516,
+          "decode_payload_ratio": 2.439,
+          "encode_latency_speedup": 1.685,
+          "encode_logical_ratio": 1.685,
+          "encode_payload_ratio": 2.711,
           "payload_size_ratio": 1.609
         },
         "raw_logical_bytes": 52.0,
         "rmp_serde": {
           "decode_gbs_logical": 0.302,
-          "decode_gbs_payload": 0.267,
-          "decode_ns": 172.05,
-          "encode_gbs_logical": 0.412,
-          "encode_gbs_payload": 0.364,
-          "encode_ns": 126.335,
+          "decode_gbs_payload": 0.268,
+          "decode_ns": 171.915,
+          "encode_gbs_logical": 0.402,
+          "encode_gbs_payload": 0.355,
+          "encode_ns": 129.435,
           "payload_bytes": 46.0
         },
         "rmpv": {
-          "decode_gbs_logical": 0.273,
-          "decode_gbs_payload": 0.242,
-          "decode_ns": 190.39,
-          "encode_gbs_logical": 0.482,
-          "encode_gbs_payload": 0.426,
-          "encode_ns": 107.885,
+          "decode_gbs_logical": 0.27,
+          "decode_gbs_payload": 0.239,
+          "decode_ns": 192.664,
+          "encode_gbs_logical": 0.46,
+          "encode_gbs_payload": 0.407,
+          "encode_ns": 113.08,
           "payload_bytes": 46.0
         },
         "zerompk": {
-          "decode_gbs_logical": 0.616,
-          "decode_gbs_payload": 0.545,
-          "decode_ns": 84.427,
-          "encode_gbs_logical": 0.461,
-          "encode_gbs_payload": 0.408,
-          "encode_ns": 112.801,
+          "decode_gbs_logical": 0.606,
+          "decode_gbs_payload": 0.536,
+          "decode_ns": 85.869,
+          "encode_gbs_logical": 0.427,
+          "encode_gbs_payload": 0.378,
+          "encode_ns": 121.816,
           "payload_bytes": 46.0
         }
       },
       "string_dense": {
         "corpus_name": "string_dense",
         "fh_data": {
-          "decode_gbs_logical": 21.959,
-          "decode_gbs_payload": 22.643,
-          "decode_ns": 1502.511,
-          "encode_gbs_logical": 13.85,
-          "encode_gbs_payload": 14.281,
-          "encode_ns": 2382.26,
+          "decode_gbs_logical": 22.05,
+          "decode_gbs_payload": 22.737,
+          "decode_ns": 1496.3,
+          "encode_gbs_logical": 14.428,
+          "encode_gbs_payload": 14.877,
+          "encode_ns": 2286.837,
           "payload_bytes": 34021.0
         },
         "ratios_vs_mp_best": {
-          "decode_latency_speedup": 3.444,
-          "decode_logical_ratio": 3.444,
-          "decode_payload_ratio": 3.447,
-          "encode_latency_speedup": 1.152,
-          "encode_logical_ratio": 1.152,
-          "encode_payload_ratio": 1.152,
+          "decode_latency_speedup": 3.533,
+          "decode_logical_ratio": 3.533,
+          "decode_payload_ratio": 3.535,
+          "encode_latency_speedup": 1.159,
+          "encode_logical_ratio": 1.159,
+          "encode_payload_ratio": 1.16,
           "payload_size_ratio": 1.001
         },
         "raw_logical_bytes": 32994.0,
         "rmp_serde": {
-          "decode_gbs_logical": 2.824,
-          "decode_gbs_payload": 2.91,
-          "decode_ns": 11683.417,
-          "encode_gbs_logical": 5.219,
-          "encode_gbs_payload": 5.378,
-          "encode_ns": 6321.397,
+          "decode_gbs_logical": 2.732,
+          "decode_gbs_payload": 2.816,
+          "decode_ns": 12074.795,
+          "encode_gbs_logical": 5.144,
+          "encode_gbs_payload": 5.3,
+          "encode_ns": 6414.635,
           "payload_bytes": 33997.0
         },
         "rmpv": {
-          "decode_gbs_logical": 2.706,
-          "decode_gbs_payload": 2.788,
-          "decode_ns": 12192.683,
-          "encode_gbs_logical": 9.767,
-          "encode_gbs_payload": 10.064,
-          "encode_ns": 3378.195,
+          "decode_gbs_logical": 2.495,
+          "decode_gbs_payload": 2.571,
+          "decode_ns": 13223.451,
+          "encode_gbs_logical": 9.334,
+          "encode_gbs_payload": 9.618,
+          "encode_ns": 3534.861,
           "payload_bytes": 33997.0
         },
         "zerompk": {
-          "decode_gbs_logical": 6.376,
-          "decode_gbs_payload": 6.569,
-          "decode_ns": 5175.008,
-          "encode_gbs_logical": 12.026,
-          "encode_gbs_payload": 12.392,
-          "encode_ns": 2743.478,
+          "decode_gbs_logical": 6.241,
+          "decode_gbs_payload": 6.431,
+          "decode_ns": 5286.419,
+          "encode_gbs_logical": 12.452,
+          "encode_gbs_payload": 12.83,
+          "encode_ns": 2649.775,
           "payload_bytes": 33997.0
         }
       },
       "typical_config": {
         "corpus_name": "typical_config",
         "fh_data": {
-          "decode_gbs_logical": 2.581,
-          "decode_gbs_payload": 2.225,
-          "decode_ns": 6199.016,
-          "encode_gbs_logical": 2.856,
-          "encode_gbs_payload": 2.461,
-          "encode_ns": 5602.749,
+          "decode_gbs_logical": 2.457,
+          "decode_gbs_payload": 2.118,
+          "decode_ns": 6511.409,
+          "encode_gbs_logical": 2.921,
+          "encode_gbs_payload": 2.518,
+          "encode_ns": 5477.347,
           "payload_bytes": 13791.0
         },
         "ratios_vs_mp_best": {
-          "decode_latency_speedup": 3.444,
-          "decode_logical_ratio": 3.444,
-          "decode_payload_ratio": 2.815,
-          "encode_latency_speedup": 1.429,
-          "encode_logical_ratio": 1.429,
-          "encode_payload_ratio": 1.167,
+          "decode_latency_speedup": 3.291,
+          "decode_logical_ratio": 3.291,
+          "decode_payload_ratio": 2.689,
+          "encode_latency_speedup": 1.491,
+          "encode_logical_ratio": 1.491,
+          "encode_payload_ratio": 1.218,
           "payload_size_ratio": 0.817
         },
         "raw_logical_bytes": 16000.0,
         "rmp_serde": {
-          "decode_gbs_logical": 0.329,
-          "decode_gbs_payload": 0.347,
-          "decode_ns": 48575.157,
-          "encode_gbs_logical": 0.91,
-          "encode_gbs_payload": 0.96,
-          "encode_ns": 17582.249,
+          "decode_gbs_logical": 0.34,
+          "decode_gbs_payload": 0.359,
+          "decode_ns": 47039.938,
+          "encode_gbs_logical": 0.918,
+          "encode_gbs_payload": 0.968,
+          "encode_ns": 17428.147,
           "payload_bytes": 16875.0
         },
         "rmpv": {
-          "decode_gbs_logical": 0.295,
-          "decode_gbs_payload": 0.311,
-          "decode_ns": 54211.34,
-          "encode_gbs_logical": 1.524,
-          "encode_gbs_payload": 1.608,
-          "encode_ns": 10496.63,
+          "decode_gbs_logical": 0.299,
+          "decode_gbs_payload": 0.316,
+          "decode_ns": 53436.012,
+          "encode_gbs_logical": 1.517,
+          "encode_gbs_payload": 1.6,
+          "encode_ns": 10543.905,
           "payload_bytes": 16875.0
         },
         "zerompk": {
-          "decode_gbs_logical": 0.749,
-          "decode_gbs_payload": 0.79,
-          "decode_ns": 21352.468,
-          "encode_gbs_logical": 1.999,
-          "encode_gbs_payload": 2.108,
-          "encode_ns": 8003.869,
+          "decode_gbs_logical": 0.747,
+          "decode_gbs_payload": 0.788,
+          "decode_ns": 21428.454,
+          "encode_gbs_logical": 1.96,
+          "encode_gbs_payload": 2.067,
+          "encode_ns": 8164.319,
           "payload_bytes": 16875.0
         }
       },
       "wide_object": {
         "corpus_name": "wide_object",
         "fh_data": {
-          "decode_gbs_logical": 4.444,
-          "decode_gbs_payload": 3.931,
-          "decode_ns": 8065.109,
-          "encode_gbs_logical": 7.224,
-          "encode_gbs_payload": 6.391,
-          "encode_ns": 4961.423,
+          "decode_gbs_logical": 3.455,
+          "decode_gbs_payload": 3.057,
+          "decode_ns": 10371.953,
+          "encode_gbs_logical": 7.181,
+          "encode_gbs_payload": 6.353,
+          "encode_ns": 4991.25,
           "payload_bytes": 31707.0
         },
         "ratios_vs_mp_best": {
-          "decode_latency_speedup": 1.746,
-          "decode_logical_ratio": 1.746,
-          "decode_payload_ratio": 1.765,
-          "encode_latency_speedup": 1.147,
-          "encode_logical_ratio": 1.147,
-          "encode_payload_ratio": 1.16,
+          "decode_latency_speedup": 1.322,
+          "decode_logical_ratio": 1.322,
+          "decode_payload_ratio": 1.337,
+          "encode_latency_speedup": 1.196,
+          "encode_logical_ratio": 1.196,
+          "encode_payload_ratio": 1.209,
           "payload_size_ratio": 1.011
         },
         "raw_logical_bytes": 35840.0,
         "rmp_serde": {
-          "decode_gbs_logical": 0.427,
-          "decode_gbs_payload": 0.374,
-          "decode_ns": 83930.78,
-          "encode_gbs_logical": 2.649,
-          "encode_gbs_payload": 2.318,
-          "encode_ns": 13531.135,
+          "decode_gbs_logical": 0.437,
+          "decode_gbs_payload": 0.382,
+          "decode_ns": 82046.517,
+          "encode_gbs_logical": 2.597,
+          "encode_gbs_payload": 2.273,
+          "encode_ns": 13800.417,
           "payload_bytes": 31363.0
         },
         "rmpv": {
-          "decode_gbs_logical": 1.257,
-          "decode_gbs_payload": 1.1,
-          "decode_ns": 28520.492,
-          "encode_gbs_logical": 4.809,
-          "encode_gbs_payload": 4.209,
-          "encode_ns": 7452.289,
+          "decode_gbs_logical": 1.283,
+          "decode_gbs_payload": 1.123,
+          "decode_ns": 27930.184,
+          "encode_gbs_logical": 4.843,
+          "encode_gbs_payload": 4.238,
+          "encode_ns": 7401.05,
           "payload_bytes": 31363.0
         },
         "zerompk": {
-          "decode_gbs_logical": 2.545,
-          "decode_gbs_payload": 2.227,
-          "decode_ns": 14084.155,
-          "encode_gbs_logical": 6.296,
-          "encode_gbs_payload": 5.509,
-          "encode_ns": 5692.579,
+          "decode_gbs_logical": 2.614,
+          "decode_gbs_payload": 2.287,
+          "decode_ns": 13711.734,
+          "encode_gbs_logical": 6.003,
+          "encode_gbs_payload": 5.253,
+          "encode_ns": 5970.759,
           "payload_bytes": 31363.0
         }
       }
@@ -466,7 +466,7 @@
         "zerompk": "0.8.0"
       }
     },
-    "generated_unix_secs": 1797419926,
+    "generated_unix_secs": 1797421189,
     "libraries": {
       "rmp-serde": "serde-based generic MessagePack implementation (decode target serde_json::Value)",
       "rmpv": "tree/Value-oriented MessagePack implementation",
@@ -478,13 +478,13 @@
         "goal": 2.0,
         "pass": true,
         "pass_line": 1.5,
-        "value": 3.444
+        "value": 3.291
       },
       "encode_throughput_ratio": {
         "goal": 1.0,
         "pass": true,
         "pass_line": 0.9,
-        "value": 1.367
+        "value": 1.464
       },
       "other_payload_ratio_median": {
         "goal": 1.0,
@@ -502,25 +502,25 @@
         "goal": 1.2,
         "pass": true,
         "pass_line": 1.0,
-        "value": 1.504
+        "value": 1.516
       },
       "small_doc_encode_latency_speedup": {
         "goal": 1.2,
         "pass": true,
         "pass_line": 1.0,
-        "value": 1.563
+        "value": 1.685
       }
     },
     "reproduce": "cargo bench",
     "summary": {
-      "decode_logical_ratio_median": 3.444,
-      "encode_logical_ratio_median": 1.367,
+      "decode_logical_ratio_median": 3.291,
+      "encode_logical_ratio_median": 1.464,
       "other_corpora_size_ratio_max": 2.178,
       "other_corpora_size_ratio_median": 1.011,
       "repeated_keys_size_ratio": 0.27,
       "repeated_keys_size_reduction_percent": 73.0,
-      "small_doc_decode_latency_speedup": 1.504,
-      "small_doc_encode_latency_speedup": 1.563
+      "small_doc_decode_latency_speedup": 1.516,
+      "small_doc_encode_latency_speedup": 1.685
     }
   }
 }

@@ -250,13 +250,15 @@ impl KeySet {
             .next_power_of_two()
             .max(8);
         if self.slots.len() < cap {
-            let extra = cap - self.slots.len();
-            self.slots.resize(self.slots.len() + extra, u64::MAX);
+            let old_len = self.slots.len();
+            self.slots.resize(cap, u64::MAX);
+            // New slots are initialized by resize; clear previously reused
+            // slots so entries from a prior object can never leak into a
+            // larger table's probe sequence.
+            self.slots[..old_len].fill(u64::MAX);
         } else {
             self.slots[..cap].fill(u64::MAX);
         }
-        // `resize` on a grown Vec fills the new slots once; when it had to
-        // reallocate it may leave exactly `cap` slots initialized.
         self.mask = cap - 1;
     }
 
@@ -348,42 +350,38 @@ pub(crate) fn validate_object_keys_unique(view: &View<'_>) -> Result<()> {
 fn fast_key_hash32(bytes: &[u8]) -> u32 {
     let len = bytes.len();
     let mut h = 0x9e3779b97f4a7c15u64 ^ (len as u64);
-    if len == 8 {
-        let v = u64::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ]);
-        h ^= v;
-    } else if len > 8 {
+    const C1: u64 = 0xbf58476d1ce4e5b9;
+    const C2: u64 = 0x94d049bb133111eb;
+    let pack_tail = |slice: &[u8]| -> u64 {
+        let mut v = 0u64;
+        for (i, &b) in slice.iter().enumerate() {
+            v |= (b as u64) << (i * 8);
+        }
+        v
+    };
+    if len >= 8 {
         let first = u64::from_le_bytes([
             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
         ]);
-        let last = u64::from_le_bytes([
-            bytes[len - 8],
-            bytes[len - 7],
-            bytes[len - 6],
-            bytes[len - 5],
-            bytes[len - 4],
-            bytes[len - 3],
-            bytes[len - 2],
-            bytes[len - 1],
-        ]);
-        h ^= first ^ last.rotate_left(27);
-        if len > 16 {
-            let mut i = 8usize;
-            while i + 8 <= len - 8 {
-                let v = u64::from_le_bytes([
-                    bytes[i],
-                    bytes[i + 1],
-                    bytes[i + 2],
-                    bytes[i + 3],
-                    bytes[i + 4],
-                    bytes[i + 5],
-                    bytes[i + 6],
-                    bytes[i + 7],
-                ]);
-                h = (h ^ v).wrapping_mul(0x94d049bb133111eb);
-                i += 8;
-            }
+        h = (h ^ first).wrapping_mul(C1);
+        let mut i = 8usize;
+        while i + 8 <= len {
+            let v = u64::from_le_bytes([
+                bytes[i],
+                bytes[i + 1],
+                bytes[i + 2],
+                bytes[i + 3],
+                bytes[i + 4],
+                bytes[i + 5],
+                bytes[i + 6],
+                bytes[i + 7],
+            ]);
+            h = (h ^ v).rotate_left(27).wrapping_mul(C2);
+            i += 8;
+        }
+        if i < len {
+            let tail = pack_tail(&bytes[i..]);
+            h = (h ^ tail.wrapping_mul(C1)).rotate_left(23).wrapping_mul(C2);
         }
     } else if len >= 4 {
         let first = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
@@ -394,16 +392,17 @@ fn fast_key_hash32(bytes: &[u8]) -> u32 {
             bytes[len - 1],
         ]) as u64;
         h ^= first | (last << 32);
+        h = h.wrapping_mul(C1);
     } else if len > 0 {
-        h ^= match len {
+        let packed = match len {
             1 => bytes[0] as u64,
             2 => u16::from_le_bytes([bytes[0], bytes[1]]) as u64,
             _ => (bytes[0] as u64) | ((bytes[1] as u64) << 8) | ((bytes[2] as u64) << 16),
         };
+        h = (h ^ packed).wrapping_mul(C1);
     }
-    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
     h ^= h >> 32;
-    h = h.wrapping_mul(0x94d049bb133111eb);
+    h = h.wrapping_mul(C2);
     (h ^ (h >> 32)) as u32
 }
 
@@ -412,6 +411,7 @@ fn fast_key_hash32(bytes: &[u8]) -> u32 {
 /// from the key table while stepping the node table with raw tags.
 pub(crate) fn validate_decoded_wide_object_keys_unique(view: &View<'_>) -> Result<()> {
     let nodes = view.nodes;
+    let mut slots: Vec<u64> = Vec::new();
     for (i, &node) in nodes.iter().enumerate() {
         if node.tag != ValueTag::Object as u8 {
             continue;
@@ -420,7 +420,7 @@ pub(crate) fn validate_decoded_wide_object_keys_unique(view: &View<'_>) -> Resul
         if m < 9 {
             continue;
         }
-        validate_decoded_wide_object_at(view, i, m)?;
+        validate_decoded_wide_object_at(view, i, m, &mut slots)?;
     }
     Ok(())
 }
@@ -506,15 +506,20 @@ pub(crate) fn validate_decoded_root_key_refs_unique(keys: &[KeyRef], primary: &[
 /// Root-object-only variant used when the decoder knows no nested wide
 /// objects exist, avoiding a full node-table scan.
 pub(crate) fn validate_decoded_root_wide_object_keys_unique(view: &View<'_>, m: u32) -> Result<()> {
-    validate_decoded_wide_object_at(view, 0, m)
+    let mut slots: Vec<u64> = Vec::new();
+    validate_decoded_wide_object_at(view, 0, m, &mut slots)
 }
 
 #[inline]
-fn validate_decoded_wide_object_at(view: &View<'_>, i: usize, m: u32) -> Result<()> {
+fn validate_decoded_wide_object_at(
+    view: &View<'_>,
+    i: usize,
+    m: u32,
+    slots: &mut Vec<u64>,
+) -> Result<()> {
     let nodes = view.nodes;
     let keys = view.keys;
     let primary = view.primary;
-    let mut slots: Vec<u64> = Vec::new();
     if m <= 32 {
         let mut indices = [0u32; 32];
         let mut c = i + 1;
@@ -551,7 +556,11 @@ fn validate_decoded_wide_object_at(view: &View<'_>, i: usize, m: u32) -> Result<
         .next_power_of_two()
         .max(8);
     if slots.len() < cap {
+        let old_len = slots.len();
         slots.resize(cap, 0u64);
+        slots[..old_len].fill(0);
+    } else {
+        slots[..cap].fill(0);
     }
     let mask = cap - 1;
     let table = &mut slots[..cap];
@@ -633,5 +642,17 @@ mod tests {
             aux: &[],
         };
         validate_view(&ok, true).unwrap();
+    }
+
+    #[test]
+    fn fast_hash_covers_gap_bytes() {
+        // Length 8k+r (r=1..7) must not ignore the bytes between the last
+        // full 8-byte chunk and the end. These two keys differ only in bytes
+        // 16..18 of a 26-byte key.
+        let a = b"aaaaaaaaaaaaaaaa\x00\x00zzzzzzzz";
+        let b = b"aaaaaaaaaaaaaaaa\xff\xffzzzzzzzz";
+        assert_eq!(a.len(), 26);
+        assert_eq!(b.len(), 26);
+        assert_ne!(fast_key_hash32(a), fast_key_hash32(b));
     }
 }
