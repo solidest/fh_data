@@ -9,6 +9,8 @@ mod doc;
 mod doc_mut;
 mod error;
 pub mod fhbin;
+#[cfg(any(feature = "json", feature = "toml", feature = "msgpack"))]
+mod format;
 mod index;
 mod node;
 mod num;

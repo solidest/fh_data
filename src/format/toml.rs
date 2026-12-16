@@ -1,0 +1,619 @@
+use super::{check_input_len, check_output_len, validate_unique, StackFmt};
+use crate::builder::DocBuilder;
+use crate::doc::{Doc, NodeView};
+use crate::error::{Error, ErrorCode, Result};
+use crate::node::ValueTag;
+use crate::num::write_f64;
+use core::fmt::Write as _;
+
+impl Doc<'static> {
+    /// Parses TOML text into an owned document. The root is always an
+    /// `Object` table; an empty document yields an empty `Object`.
+    pub fn from_toml(src: &str) -> Result<Doc<'static>> {
+        check_input_len(src.len())?;
+        let max_depth = check_toml_depth(src)?;
+        if max_depth > DEEP_PARSE_THRESHOLD {
+            // The `toml` crate's recursive parser/deserializer uses large stack
+            // frames for deeply nested inline tables; run deep documents on a
+            // dedicated large stack so callers with small thread stacks are safe.
+            std::thread::scope(|scope| {
+                let handle = std::thread::Builder::new()
+                    .stack_size(16 * 1024 * 1024)
+                    .spawn_scoped(scope, || parse_toml_owned(src))
+                    .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?;
+                handle
+                    .join()
+                    .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?
+            })
+        } else {
+            parse_toml_owned(src)
+        }
+    }
+}
+
+/// Nesting depth above which TOML parsing runs on a dedicated large stack.
+const DEEP_PARSE_THRESHOLD: usize = 16;
+
+fn parse_toml_owned(src: &str) -> Result<Doc<'static>> {
+    let value: toml::Value = toml::from_str(src).map_err(map_toml_error)?;
+    let mut builder = DocBuilder::new();
+    convert_toml_value(&value, &mut builder, 0)?;
+    let doc = builder.finish()?;
+    validate_unique(&doc)?;
+    Ok(doc)
+}
+
+impl Doc<'_> {
+    /// Serializes the document (which must have an `Object` root) to TOML.
+    ///
+    /// Objects inside arrays are emitted with TOML array-of-tables syntax.
+    /// Datetime values parsed from TOML are ordinary `Text` and are written
+    /// back as quoted strings (the mapping is not reversible).
+    pub fn to_toml_string(&self) -> Result<String> {
+        validate_unique(self)?;
+        let root = self.root();
+        if root.tag() != ValueTag::Object {
+            return Err(Error::simple(ErrorCode::UnsupportedType));
+        }
+        let mut out = String::new();
+        let mut path: Vec<&[u8]> = Vec::new();
+        write_table_body(root, &mut path, &mut out)?;
+        check_output_len(out.len())?;
+        Ok(out)
+    }
+}
+
+/// The `toml` crate's parser is compiled with its recursion guard disabled so
+/// that valid documents up to our 128-container limit are accepted (its
+/// default limit is 80). This lightweight lexical pre-scan enforces the same
+/// 128-container limit before handing the input to the parser, preventing
+/// stack exhaustion from maliciously deep arrays, inline tables, dotted keys
+/// or table headers while avoiding false positives from brackets inside
+/// strings or comments.
+const MAX_CONTAINERS: usize = 128;
+
+struct Frame {
+    kind: u8, // b'[' array, b'{' inline table
+    in_key: bool,
+    base_extra: usize,
+    value_extra: usize,
+    extra: usize,
+}
+
+fn skip_toml_string(b: &[u8], i: &mut usize) {
+    let q = b[*i];
+    let triple = b.get(*i + 1) == Some(&q) && b.get(*i + 2) == Some(&q);
+    if triple {
+        *i += 3;
+        while *i < b.len() {
+            let c = b[*i];
+            if c == b'\\' && q == b'"' {
+                *i = (*i + 2).min(b.len());
+                continue;
+            }
+            if c == q && b.get(*i + 1) == Some(&q) && b.get(*i + 2) == Some(&q) {
+                while *i < b.len() && b[*i] == q {
+                    *i += 1;
+                }
+                return;
+            }
+            *i += 1;
+        }
+    } else {
+        *i += 1;
+        while *i < b.len() {
+            let c = b[*i];
+            if c == b'\\' && q == b'"' {
+                *i += 1;
+                if *i < b.len() {
+                    *i += 1;
+                }
+                continue;
+            }
+            if c == q {
+                *i += 1;
+                return;
+            }
+            if c == b'\n' {
+                return;
+            }
+            *i += 1;
+        }
+    }
+}
+
+fn check_toml_depth(src: &str) -> Result<usize> {
+    let b = src.as_bytes();
+    let mut i = 0usize;
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut baseline: usize = 1; // root table
+    let mut top_value = false;
+    let mut top_extra: usize = 0;
+    let mut line_start = true;
+    let mut dots: usize = 0;
+    let mut max_depth: usize = 0;
+
+    while i < b.len() {
+        let c = b[i];
+        if c == b'#' {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            skip_toml_string(b, &mut i);
+            if stack.is_empty() && !top_value {
+                line_start = false;
+            }
+            continue;
+        }
+
+        if stack.is_empty() && !top_value {
+            if c == b'[' && line_start {
+                let array = b.get(i + 1) == Some(&b'[');
+                let mut j = i + if array { 2 } else { 1 };
+                let mut dots_h = 0usize;
+                while j < b.len() {
+                    let d = b[j];
+                    if d == b'\n' || d == b'\r' {
+                        break;
+                    }
+                    if d == b'"' || d == b'\'' {
+                        let mut k = j;
+                        skip_toml_string(b, &mut k);
+                        j = k;
+                        continue;
+                    }
+                    if array {
+                        if d == b']' && b.get(j + 1) == Some(&b']') {
+                            j += 2;
+                            break;
+                        }
+                        if d == b']' {
+                            j += 1;
+                            break;
+                        }
+                    } else if d == b']' {
+                        j += 1;
+                        break;
+                    }
+                    if d == b'.' {
+                        dots_h += 1;
+                    }
+                    j += 1;
+                }
+                let segments = dots_h + 1;
+                baseline = 1 + segments + usize::from(array);
+                if baseline > MAX_CONTAINERS {
+                    return Err(Error::simple(ErrorCode::DepthLimit));
+                }
+                max_depth = max_depth.max(baseline);
+                top_value = false;
+                top_extra = 0;
+                dots = 0;
+                while j < b.len() && b[j] != b'\n' {
+                    j += 1;
+                }
+                if j < b.len() {
+                    j += 1;
+                }
+                i = j;
+                line_start = true;
+                continue;
+            }
+            if c == b'\n' {
+                i += 1;
+                line_start = true;
+                top_value = false;
+                top_extra = 0;
+                dots = 0;
+                continue;
+            }
+            if c == b' ' || c == b'\t' || c == b'\r' {
+                i += 1;
+                continue;
+            }
+            if c == b'=' {
+                if baseline + dots > MAX_CONTAINERS {
+                    return Err(Error::simple(ErrorCode::DepthLimit));
+                }
+                max_depth = max_depth.max(baseline + dots);
+                top_value = true;
+                top_extra = dots;
+                dots = 0;
+                i += 1;
+                line_start = false;
+                continue;
+            }
+            if c == b'.' {
+                dots += 1;
+                i += 1;
+                line_start = false;
+                continue;
+            }
+            i += 1;
+            line_start = false;
+            continue;
+        }
+
+        let in_key = match stack.last() {
+            Some(f) => f.kind == b'{' && f.in_key,
+            None => false,
+        };
+
+        if in_key {
+            match c {
+                b'=' => {
+                    let f = stack.last().unwrap();
+                    let depth = baseline + stack.len() + f.base_extra + dots;
+                    if depth > MAX_CONTAINERS {
+                        return Err(Error::simple(ErrorCode::DepthLimit));
+                    }
+                    max_depth = max_depth.max(depth);
+                    let f = stack.last_mut().unwrap();
+                    f.in_key = false;
+                    f.value_extra = dots;
+                    dots = 0;
+                    i += 1;
+                }
+                b'.' => {
+                    dots += 1;
+                    i += 1;
+                }
+                b',' => {
+                    dots = 0;
+                    i += 1;
+                }
+                b'}' => {
+                    stack.pop();
+                    dots = 0;
+                    i += 1;
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        let parent_extra = match stack.last() {
+            Some(f) if f.kind == b'[' => f.extra,
+            Some(f) => f.base_extra + f.value_extra,
+            None => top_extra,
+        };
+
+        match c {
+            b'[' => {
+                let depth = baseline + stack.len() + 1 + parent_extra;
+                if depth > MAX_CONTAINERS {
+                    return Err(Error::simple(ErrorCode::DepthLimit));
+                }
+                max_depth = max_depth.max(depth);
+                stack.push(Frame {
+                    kind: b'[',
+                    in_key: false,
+                    base_extra: parent_extra,
+                    value_extra: 0,
+                    extra: parent_extra,
+                });
+                i += 1;
+            }
+            b'{' => {
+                let depth = baseline + stack.len() + 1 + parent_extra;
+                if depth > MAX_CONTAINERS {
+                    return Err(Error::simple(ErrorCode::DepthLimit));
+                }
+                max_depth = max_depth.max(depth);
+                stack.push(Frame {
+                    kind: b'{',
+                    in_key: true,
+                    base_extra: parent_extra,
+                    value_extra: 0,
+                    extra: parent_extra,
+                });
+                dots = 0;
+                i += 1;
+            }
+            b']' => {
+                if matches!(stack.last(), Some(f) if f.kind == b'[') {
+                    stack.pop();
+                }
+                i += 1;
+            }
+            b'}' => {
+                if matches!(stack.last(), Some(f) if f.kind == b'{') {
+                    stack.pop();
+                }
+                dots = 0;
+                i += 1;
+            }
+            b',' => {
+                if let Some(f) = stack.last_mut() {
+                    if f.kind == b'{' {
+                        f.in_key = true;
+                        f.value_extra = 0;
+                    }
+                }
+                dots = 0;
+                i += 1;
+            }
+            b'\n' => {
+                if stack.is_empty() {
+                    top_value = false;
+                    top_extra = 0;
+                    line_start = true;
+                    dots = 0;
+                }
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    Ok(max_depth)
+}
+
+fn map_toml_error(e: toml::de::Error) -> Error {
+    let msg = e.message();
+    let code = if msg.contains("duplicate key") || msg.contains("duplicate table") {
+        ErrorCode::DuplicateKey
+    } else {
+        ErrorCode::InvalidSyntax
+    };
+    let pos = e
+        .span()
+        .map(|r| r.start)
+        .unwrap_or(0)
+        .min(u32::MAX as usize) as u32;
+    Error::new(code, pos)
+}
+
+fn convert_toml_value(
+    value: &toml::Value,
+    builder: &mut DocBuilder<'static>,
+    depth: usize,
+) -> Result<()> {
+    match value {
+        toml::Value::String(s) => builder.str(s),
+        toml::Value::Integer(v) => builder.int(*v),
+        toml::Value::Float(v) => builder.dec(*v),
+        toml::Value::Boolean(v) => builder.bool(*v),
+        toml::Value::Datetime(dt) => {
+            let text = dt.to_string();
+            builder.str(&text)
+        }
+        toml::Value::Array(arr) => {
+            if depth >= 128 {
+                return Err(Error::simple(ErrorCode::DepthLimit));
+            }
+            builder.begin_array()?;
+            for item in arr {
+                convert_toml_value(item, builder, depth + 1)?;
+            }
+            builder.end_array()
+        }
+        toml::Value::Table(table) => {
+            if depth >= 128 {
+                return Err(Error::simple(ErrorCode::DepthLimit));
+            }
+            builder.begin_object()?;
+            for (key, child) in table.iter() {
+                builder.key(key.as_bytes())?;
+                convert_toml_value(child, builder, depth + 1)?;
+            }
+            builder.end_object()
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArrayKind {
+    Inline,
+    TableArray,
+}
+
+fn array_kind(node: NodeView<'_>) -> Result<ArrayKind> {
+    let mut saw_object = false;
+    let mut saw_non_object = false;
+    for child in node.iter() {
+        if child.tag() == ValueTag::Object {
+            saw_object = true;
+        } else {
+            saw_non_object = true;
+        }
+    }
+    match (saw_object, saw_non_object) {
+        (false, _) => Ok(ArrayKind::Inline),
+        (true, false) => Ok(ArrayKind::TableArray),
+        (true, true) => Err(Error::simple(ErrorCode::UnsupportedValue)),
+    }
+}
+
+fn write_table_body<'d>(
+    obj: NodeView<'d>,
+    path: &mut Vec<&'d [u8]>,
+    out: &mut String,
+) -> Result<()> {
+    // First pass: plain key/value entries preserve their relative order.
+    for (key, value) in obj.entries() {
+        match value.tag() {
+            ValueTag::Object => continue,
+            ValueTag::Array if array_kind(value)? == ArrayKind::TableArray => continue,
+            _ => {}
+        }
+        write_toml_key(key, out)?;
+        out.push_str(" = ");
+        write_inline_value(value, out)?;
+        out.push('\n');
+    }
+    // Second pass: nested tables and arrays of tables.
+    for (key, value) in obj.entries() {
+        match value.tag() {
+            ValueTag::Object => {
+                path.push(key);
+                write_table_header(path, false, out)?;
+                write_table_body(value, path, out)?;
+                path.pop();
+            }
+            ValueTag::Array if array_kind(value)? == ArrayKind::TableArray => {
+                path.push(key);
+                for elem in value.iter() {
+                    write_table_header(path, true, out)?;
+                    write_table_body(elem, path, out)?;
+                }
+                path.pop();
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn write_table_header(path: &[&[u8]], array: bool, out: &mut String) -> Result<()> {
+    out.push_str(if array { "[[" } else { "[" });
+    for (i, key) in path.iter().enumerate() {
+        if i > 0 {
+            out.push('.');
+        }
+        write_toml_key(key, out)?;
+    }
+    out.push_str(if array { "]]\n" } else { "]\n" });
+    Ok(())
+}
+
+fn is_bare_key(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn write_toml_key(key: &[u8], out: &mut String) -> Result<()> {
+    let s = core::str::from_utf8(key).map_err(|_| Error::simple(ErrorCode::InvalidUtf8))?;
+    if is_bare_key(s) {
+        out.push_str(s);
+        Ok(())
+    } else {
+        write_toml_string(s.as_bytes(), out);
+        Ok(())
+    }
+}
+
+fn write_toml_string(s: &[u8], out: &mut String) {
+    out.push('"');
+    let mut chunk_start = 0usize;
+    for (i, &b) in s.iter().enumerate() {
+        let esc: Option<&[u8]> = match b {
+            b'"' => Some(b"\\\""),
+            b'\\' => Some(b"\\\\"),
+            0x08 => Some(b"\\b"),
+            0x0c => Some(b"\\f"),
+            b'\n' => Some(b"\\n"),
+            b'\r' => Some(b"\\r"),
+            b'\t' => Some(b"\\t"),
+            0x00..=0x1f | 0x7f => {
+                if i > chunk_start {
+                    push_bytes_str(out, &s[chunk_start..i]);
+                }
+                let hex = b"0123456789abcdef";
+                let seq = [
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    hex[(b >> 4) as usize],
+                    hex[(b & 0x0f) as usize],
+                ];
+                push_bytes_str(out, &seq);
+                chunk_start = i + 1;
+                continue;
+            }
+            _ => None,
+        };
+        if let Some(seq) = esc {
+            if i > chunk_start {
+                push_bytes_str(out, &s[chunk_start..i]);
+            }
+            push_bytes_str(out, seq);
+            chunk_start = i + 1;
+        }
+    }
+    if chunk_start < s.len() {
+        push_bytes_str(out, &s[chunk_start..]);
+    }
+    out.push('"');
+}
+
+#[inline]
+fn push_bytes_str(out: &mut String, bytes: &[u8]) {
+    // Callers only pass slices of valid UTF-8 input strings or ASCII escape
+    // sequences, so UTF-8 validation succeeds.
+    if let Ok(s) = core::str::from_utf8(bytes) {
+        out.push_str(s);
+    }
+}
+
+fn write_toml_float(v: f64, out: &mut String) -> Result<()> {
+    if v.is_nan() {
+        out.push_str("nan");
+        return Ok(());
+    }
+    if v == f64::INFINITY {
+        out.push_str("inf");
+        return Ok(());
+    }
+    if v == f64::NEG_INFINITY {
+        out.push_str("-inf");
+        return Ok(());
+    }
+    let mut sf = StackFmt::new();
+    write_f64(v, &mut sf).map_err(|_| Error::simple(ErrorCode::LengthOverflow))?;
+    let bytes = sf.as_bytes();
+    let text = core::str::from_utf8(bytes).map_err(|_| Error::simple(ErrorCode::InvalidUtf8))?;
+    out.push_str(text);
+    if !bytes.iter().any(|&b| matches!(b, b'.' | b'e' | b'E')) {
+        out.push_str(".0");
+    }
+    Ok(())
+}
+
+fn write_inline_value(node: NodeView<'_>, out: &mut String) -> Result<()> {
+    match node.tag() {
+        ValueTag::Null | ValueTag::Bin => Err(Error::simple(ErrorCode::UnsupportedValue)),
+        ValueTag::Bool => {
+            out.push_str(if node.as_bool() == Some(true) {
+                "true"
+            } else {
+                "false"
+            });
+            Ok(())
+        }
+        ValueTag::Int => {
+            let v = node.as_i64().unwrap_or(0);
+            write!(out, "{v}").map_err(|_| Error::simple(ErrorCode::LengthOverflow))
+        }
+        ValueTag::Dec => write_toml_float(node.as_f64().unwrap_or(0.0), out),
+        ValueTag::Text => {
+            let s = node
+                .as_str()
+                .map_err(|_| Error::simple(ErrorCode::InvalidUtf8))?;
+            write_toml_string(s.as_bytes(), out);
+            Ok(())
+        }
+        ValueTag::Array => {
+            out.push('[');
+            let mut first = true;
+            for child in node.iter() {
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                write_inline_value(child, out)?;
+            }
+            out.push(']');
+            Ok(())
+        }
+        ValueTag::Object => Err(Error::simple(ErrorCode::UnsupportedValue)),
+    }
+}

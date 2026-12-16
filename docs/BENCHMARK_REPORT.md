@@ -2,12 +2,12 @@
 
 | 项 | 内容 |
 |---|---|
-| 报告日期 | 2026-12-16（FhBin v2 升级后复测） |
-| 被测版本 | `fh_data` 0.1.0（FhBin version 2 唯一格式）；对照：`rmp-serde 1.3.1`、`rmpv 1.3.1`、`zerompk 0.8.0`、`eidata 0.4.0` |
+| 报告日期 | 2026-12-16（FhBin v2 升级后复测；0.2.0 格式支持升级后再次复测核心指标见 `docs/FORMAT_BENCHMARK_REPORT.md`） |
+| 被测版本 | `fh_data` 0.2.0（FhBin version 2 唯一格式 + 默认 `formats` API）；对照：`rmp-serde 1.3.1`、`rmpv 1.3.1`、`zerompk 0.8.0`、`eidata 0.4.0` |
 | 机器/工具链 | Apple M5 Max / 128 GiB / macOS Darwin 27.0.0 (arm64)；rustc 1.95.0；单线程；release：`opt-level=3`、`lto="thin"`、`codegen-units=1` |
 | 方法 | 固定语料；仓库/MessagePack 基准每指标预热后 7 次测量取中位数；EiData 同进程对标由 3 次完整 harness 运行按指标取中位数；分配探针使用计数全局分配器 |
-| 数据来源 | `bench/results/latest.json`；`bench/results/eidata_compare.json`（3-run median）；`bench/results/eidata_compare_baseline.json`（升级前 v0.1.0 v1 基线） |
-| 基准程序 | `benches/bench.rs`、`benches/msgpack_compare.rs`、`bench/eidata_compare/`、`bench/run_eidata_compare_median.py`、`bench/check_regression.py` |
+| 数据来源 | `bench/results/latest.json`（默认 formats 构建）、`bench/results/latest_no_default.json`（no-default 对照）、`bench/results/formats_latest.json`（格式适配基准）；`bench/results/eidata_compare.json`（3-run median）；`bench/results/eidata_compare_baseline.json`（升级前 v0.1.0 v1 基线） |
+| 基准程序 | `benches/bench.rs`、`benches/msgpack_compare.rs`、`benches/formats_bench.rs`、`bench/eidata_compare/`、`bench/run_eidata_compare_median.py`、`bench/check_regression.py` |
 | 复现 | `cargo bench`；`python3 bench/run_eidata_compare_median.py 3`；`python3 bench/check_regression.py` |
 
 > 倍率统一为 **fh_data ÷ 对照**（吞吐/加速类 >1 为 fh_data 更快；体积类 <1 为 fh_data 更小）。EiData 的 JSON 能力为 fh_data PRD 非目标，仅记录不计入缺口。
@@ -16,17 +16,17 @@
 
 | 指标（条件） | 达标线 | 目标 | 实测 | 结论 |
 |---|---:|---:|---:|---|
-| FhBin 编码（典型文档） | ≥ 1.0 GB/s | ≥ 2.0 GB/s | **3.758 GB/s**（复用 3.745） | 达标且达目标 |
-| FhBin 解码（典型文档） | ≥ 200 M nodes/s 且 ≥ 2.4 GB/s | ≥ 250 M nodes/s | **270.385 M nodes/s**，3.57 GB/s | 达标且达目标 |
-| 键查找（8 成员对象） | ≤ 25 ns | ≤ 12 ns | **9.188 ns** | 达标且达目标 |
-| 键查找（1024 成员+索引） | ≤ 80 ns | ≤ 40 ns | **8.190 ns** | 达标且达目标 |
-| 顺序遍历（9001 节点） | ≥ 150 M nodes/s | 更高 | **8,091 M nodes/s** | 达标 |
-| 子树跳过 | ≤ 10 ns | ≤ 5 ns | **0.276 ns** | 达标且达目标 |
-| 标量取值 | ≤ 2 ns | ≤ 1 ns | **0.237 ns** | 达标且达目标 |
-| 小数组随机访问（i≤8） | ≤ 15 ns | ≤ 8 ns | **1.673 ns** | 达标且达目标 |
-| `DocMut` 构造（5 字段） | ≥ 10 M/s | ≥ 15 M/s | **17.336 M/s** | 达标且达目标 |
-| `DocBuilder` 新建 | ≥ 10 M/s | ≥ 15 M/s | **17.896 M/s** | 达标且达目标 |
-| `DocBuilder` 复用 | ≥ 15 M/s | ≥ 25 M/s | **37.713 M/s** | 达标且达目标 |
+| FhBin 编码（典型文档） | ≥ 1.0 GB/s | ≥ 2.0 GB/s | **3.787 GB/s** | 达标且达目标 |
+| FhBin 解码（典型文档） | ≥ 200 M nodes/s 且 ≥ 2.4 GB/s | ≥ 250 M nodes/s | **276.448 M nodes/s** | 达标且达目标 |
+| 键查找（8 成员对象） | ≤ 25 ns | ≤ 12 ns | **9.289 ns** | 达标且达目标 |
+| 键查找（1024 成员+索引） | ≤ 80 ns | ≤ 40 ns | **8.220 ns** | 达标且达目标 |
+| 顺序遍历（9001 节点） | ≥ 150 M nodes/s | 更高 | **8,018 M nodes/s** | 达标 |
+| 子树跳过 | ≤ 10 ns | ≤ 5 ns | **0.283 ns** | 达标且达目标 |
+| 标量取值 | ≤ 2 ns | ≤ 1 ns | **0.251 ns** | 达标且达目标 |
+| 小数组随机访问（i≤8） | ≤ 15 ns | ≤ 8 ns | **1.825 ns** | 达标且达目标 |
+| `DocMut` 构造（5 字段） | ≥ 10 M/s | ≥ 15 M/s | **15.993 M/s** | 达标且达目标 |
+| `DocBuilder` 新建 | ≥ 10 M/s | ≥ 15 M/s | **16.107 M/s** | 达标且达目标 |
+| `DocBuilder` 复用 | ≥ 15 M/s | ≥ 25 M/s | **37.001 M/s** | 达标且达目标 |
 
 - 全部达标线、目标均通过；FhBin v2 升级后编解码与构造仍保持目标以上。
 - 分配与零拷贝：典型/字典解码 ≤4 次分配；`small.json` 2 次 / 328 B；`strings_1m` 解码分配 288 KB（较 v1 时代 402 KB 降 28%）；`wide_10k` 360 KB；8000 键宽对象/>1M 节点/嵌套宽对象 ≤4 次且 ≤2× 节点+键字节；访问热路径、缓冲复用、`Error`、借用标量写入/替换（容量足够时）0 分配；畸形巨大根计数小输入分配 ≤4 KiB。
@@ -37,25 +37,25 @@
 
 | 维度（汇总） | 达标线 | 目标 | 实测 | 结论 |
 |---|---:|---:|---:|---|
-| 编码吞吐比（语料中位） | ≥ 0.90× | ≥ 1.00× | **1.302×** | 达标且达目标 |
-| 解码吞吐比（语料中位） | ≥ 1.50× | ≥ 2.00× | **3.846×** | 达标且达目标 |
+| 编码吞吐比（语料中位） | ≥ 0.90× | ≥ 1.00× | **1.341×** | 达标且达目标 |
+| 解码吞吐比（语料中位） | ≥ 1.50× | ≥ 2.00× | **3.835×** | 达标且达目标 |
 | 反复键语料载荷比 | ≤ 0.85× | ≤ 0.80× | **0.238×**（小 76.2%） | 达标且达目标 |
 | 其余语料载荷比中位 | ≤ 1.05× | ≤ 1.00× | **1.004×** | 达线；`deep_nested` 1.093 为残余取舍 |
-| 小文档编码延迟加速 | ≥ 1.00× | ≥ 1.20× | **1.528×** | 达标且达目标 |
-| 小文档解码延迟加速 | ≥ 1.00× | ≥ 1.20× | **1.710×** | 达标且达目标 |
+| 小文档编码延迟加速 | ≥ 1.00× | ≥ 1.20× | **1.627×** | 达标且达目标 |
+| 小文档解码延迟加速 | ≥ 1.00× | ≥ 1.20× | **1.696×** | 达标且达目标 |
 
 | 语料 | FhBin v2 payload | 载荷比（最小基） | 编码吞吐比 | 解码吞吐比 |
 |---|---:|---:|---:|---:|
-| `typical_config` | 12,789 B | 0.758 | 1.392 | 4.007 |
-| `repeated_keys` | 5,829 B | **0.238** | 1.302 | 3.846 |
-| `string_dense` | 34,007 B | 1.000 | 1.056 | 5.727 |
-| `numeric_dense` | 2,020 B | 1.032 | 1.052 | 2.800 |
-| `wide_object` | 31,501 B | 1.004 | 1.057 | 1.364 |
-| `deep_nested` | **117 B**（v1 233 B） | **1.093**（v1 2.178） | 1.903 | 3.989 |
-| `small_doc` | **56 B**（v1 74 B） | **1.217**（v1 1.609） | 1.528 | 1.710 |
+| `typical_config` | 12,789 B | 0.758 | 1.355 | 4.084 |
+| `repeated_keys` | 5,829 B | **0.238** | 1.341 | 3.918 |
+| `string_dense` | 34,007 B | 1.000 | 1.061 | 6.005 |
+| `numeric_dense` | 2,020 B | 1.032 | 1.096 | 2.776 |
+| `wide_object` | 31,501 B | 1.004 | 1.194 | 1.418 |
+| `deep_nested` | **117 B**（v1 233 B） | **1.093**（v1 2.178） | 2.357 | 3.835 |
+| `small_doc` | **56 B**（v1 74 B） | **1.217**（v1 1.609） | 1.627 | 1.696 |
 
 - v2 短容器/FixInt/短文本/FixInt/紧凑头部显著缩小体积差距：`deep_nested` 1.093×、`numeric_dense` 1.032×、`small_doc` 1.217×、`repeated_keys` 0.238×（字典压缩 76.2%）。
-- 所有单个语料编码吞吐比 ≥1.052×、解码吞吐比 ≥1.364×；汇总全部达标与目标通过。
+- 所有单个语料编码吞吐比 ≥1.061×、解码吞吐比 ≥1.418×；汇总全部达标与目标通过。
 
 ## 3. 与 EiData 全方位对标（3-run median）
 
@@ -104,7 +104,7 @@
 | 数据模型 | 均 16B 节点 + 前序扁平 DOM + 零拷贝字符串/键 + 不可 Clone 的 `Doc` + `DocMut`/`freeze`；fh 新增 FhBin v2 紧凑格式、`DecodeLimits`、借用标量写入/替换 API。 |
 | 独有/更强 | 任意非 UTF-8 键字节查找、零分配路径/指针解析、FhBin v2 体积（`small` -23%、`config` -11%、`large` -11%）、`DocBuilder` 复用 1.62×、明确深度上限128/小端/纯安全 Rust。 |
 | EiData 领先 | JSON 解析/输出、流式、Minify、深度 512、`no_std+alloc` 等（本轮不覆盖）。 |
-| 测试/工程 | fh_data 默认 80 项（含 serde 87 项）全通过；新增 v2 golden 向量、非规范 tag 拒绝、DecodeLimits 边界、设置助手、fuzz smoke、Miri/fuzz CI 与基准门禁；`fuzz/` 含 cargo-fuzz 目标与 v2 种子语料。 |
+| 测试/工程 | fh_data 默认构建（formats + serde）128 项测试全通过，`--no-default-features` 核心 80 项全通过；含 v2 golden 向量、非规范 tag 拒绝、DecodeLimits 边界、格式适配与畸形 fuzz smoke、Miri/fuzz CI 与基准门禁；`fuzz/` 含 cargo-fuzz 目标与 v2 种子语料。 |
 
 **结论**：FhBin v2 升级后体积全面改善（`deep_nested` 2.18→1.09×、`small_doc` 1.61→1.22×），PRD 6.2/6.3 全部达标线与目标通过；EiData 对标多数语料编解码反超，剩余 `ints_100k` 编码约 0.88× 与 `small_array` 0.91× 属小幅残余差距已在优化方案记录。
 
@@ -117,6 +117,7 @@ python3 bench/run_eidata_compare_median.py 3   # 3-run median -> bench/results/e
 python3 bench/check_regression.py              # 完整门禁；--skip-eidata 可跳过外部对标
 ```
 
-- 原始数据：`bench/results/latest.json`、`bench/results/baseline.json`、`bench/results/eidata_compare.json`、`bench/results/eidata_compare_baseline.json`
-- 报告基准程序：`benches/bench.rs`、`benches/msgpack_compare.rs`、`bench/eidata_compare/`、`bench/run_eidata_compare_median.py`、`bench/check_regression.py`
+- 原始数据：`bench/results/latest.json`、`bench/results/latest_no_default.json`、`bench/results/baseline.json`、`bench/results/formats_latest.json`、`bench/results/eidata_compare.json`、`bench/results/eidata_compare_baseline.json`
+- 报告基准程序：`benches/bench.rs`、`benches/msgpack_compare.rs`、`benches/formats_bench.rs`、`bench/eidata_compare/`、`bench/run_eidata_compare_median.py`、`bench/check_regression.py`
+- 格式适配基准（JSON/TOML/MessagePack 固定语料、吞吐/分配与主流实现对照）见 [docs/FORMAT_BENCHMARK_REPORT.md](FORMAT_BENCHMARK_REPORT.md)
 - 说明：基准绝对值受单机 CPU/分配器/系统负载影响，结论以同进程、同语料相对倍率与多次运行中位数为准。

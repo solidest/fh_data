@@ -19,14 +19,37 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Build examples
         run: cargo build --examples
-      - name: Tests (default)
+      - name: Docs build
+        run: cargo doc --no-deps --all-features
+      - name: Core dependency tree check (default-features = false)
+        run: |
+          tree="$(cargo tree --no-default-features --edges normal --prefix none)"
+          echo "$tree"
+          lines="$(printf '%s\n' "$tree" | sed '/^$/d' | wc -l | tr -d ' ')"
+          test "$lines" -eq 1
+      - name: Tests (default: formats + serde)
         run: cargo test --no-fail-fast
-      - name: Tests (serde feature)
-        run: cargo test --features serde --no-fail-fast
-      - name: Tests (no default features)
+      - name: Tests (no default features: core zero third-party deps)
         run: cargo test --no-default-features --no-fail-fast
-      - name: Tests (release + serde)
-        run: cargo test --release --features serde --no-fail-fast
+      - name: Tests (serde only)
+        run: cargo test --no-default-features --features serde --no-fail-fast
+      - name: Tests (json only)
+        run: cargo test --no-default-features --features json --no-fail-fast
+      - name: Tests (toml only)
+        run: cargo test --no-default-features --features toml --no-fail-fast
+      - name: Tests (msgpack only)
+        run: cargo test --no-default-features --features msgpack --no-fail-fast
+      - name: Tests (format combinations)
+        run: |
+          cargo test --no-default-features --features json,toml --no-fail-fast
+          cargo test --no-default-features --features json,msgpack --no-fail-fast
+          cargo test --no-default-features --features toml,msgpack --no-fail-fast
+          cargo test --no-default-features --features formats --no-fail-fast
+          cargo test --all-features --no-fail-fast
+      - name: Tests (release, default features)
+        run: cargo test --release --no-fail-fast
+      - name: Tests (release, no default features)
+        run: cargo test --release --no-default-features --no-fail-fast
 
   bench-gate:
     # The full EiData comparison requires an external checkout

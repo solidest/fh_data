@@ -8,16 +8,16 @@
 |---|---|---|
 | `InvalidHeader` | FhBin v2 头部字段非法或自相矛盾 | magic 非 `FHB2`、flags 未知位、`dict/extra` 标志置位但长度字段为 0、头部与区段长度和超过 `u32::MAX` |
 | `UnsupportedVersion` | 不支持的格式版本 | 头部 `version != 2`（含已移除的 version 1） |
-| `Truncated` | 输入在读取长度/负载前结束 | 输入不足 10 字节头部、头部声明总长度大于输入、节点/字符串/键/字典条目长度超过剩余输入 |
-| `UnexpectedEof` | 期望节点或定长负载时到达流末尾 | 节点流为空或读完标记后缺少节点、`Dec` 负载不足 8 字节 |
+| `Truncated` | 输入在读取长度/负载前结束 | FhBin 输入不足 10 字节头部、头部声明总长度大于输入、节点/字符串/键/字典条目长度超过剩余输入；MessagePack 读取 tag、长度、整数/浮点负载、str/bin 字节或带长度容器成员时到达输入末尾 |
+| `UnexpectedEof` | 期望节点或定长负载时到达流末尾 | FhBin 节点流为空或读完标记后缺少节点、`Dec` 负载不足 8 字节；MessagePack 规范截断路径可按该码报告 |
 | `InvalidTag` | 节点流中出现未知/保留 tag | tag 落在保留区 `0xE9..=0xFF`；`as_str()` 读取非 `Text` 也使用此码 |
 | `InvalidVarint` | varint 非最短形式或溢出 | 续位编码多字节冗余、超过 10 字节、第 10 字节不是 `0x01` |
 | `LengthOverflow` | 长度超过 `u32` / 4 GiB 文档范围 | 构造/编辑导致节点、键、字节缓冲或承载长度超限；非最短长度检查通过但总长溢出 |
 | `LimitExceeded` | 超过实现上限或调用方资源限制 | 头部/节点表计数超出 `u32` 限制；字典条目数或节点规模上限；`decode_with_limits` 的节点/键/分配字节预算超限 |
-| `DepthLimit` | 嵌套深度超过 128 | 解码/构造/编辑/`Value` 转换时容器嵌套大于 128 层 |
-| `DuplicateKey` | 同一对象内成员键重复 | 解码/严格校验/`to_mut()`/serde 反序列化发现重复键；`DocMut` 构造值对象含重复键 |
+| `DepthLimit` | 嵌套深度超过 128 | 解码/构造/编辑/`Value` 转换时容器嵌套大于 128 层；JSON / TOML / MessagePack 解析超过深度上限（TOML 的根表计为第 1 层，表头/点号键/内联表/数组均计入） |
+| `DuplicateKey` | 同一对象内成员键重复 | FhBin 解码/严格校验/`to_mut()`/serde 反序列化发现重复键；`DocMut` 构造值对象含重复键；JSON 对象重复键（含转义后等价键）、TOML 重复键/重复表、MessagePack 重复 map 键（str/bin 键按原始字节比较） |
 | `InvalidStructure` | 结构不自洽或非规范 tag | 段长度/尾随数据不一致、非规范长 tag（`0x03` 编码 fixint 值、长 Text/Bin len≤15、长容器 count≤15）、容器 child_count/subtree_size 不匹配、单根约束违反、键/字节偏移越界、对象成员缺少键、`validate` 发现内部不变量破坏 |
-| `InvalidUtf8` | 需要合法 UTF-8 的文本/键非法 | `as_str()`、`to_mut()`、严格校验、编码未验证 `Text`、serde 序列化含非法 UTF-8；原始字节仍可通过 `as_str_raw_bytes()`/`as_bytes()` 访问 |
+| `InvalidUtf8` | 需要合法 UTF-8 的文本/键非法 | `as_str()`、`to_mut()`、严格校验、编码未验证 `Text`、serde 序列化含非法 UTF-8；JSON 输入非 UTF-8 / JSON 输出 Text 或对象键非法；TOML 输出 Text 或对象键非法；MessagePack str 值/str map 键非法或输出 Text 非法；原始字节仍可通过 `as_str_raw_bytes()`/`as_bytes()` 访问 |
 
 ## 数值解析与格式化
 
@@ -37,7 +37,25 @@
 | `IndexOutOfBounds` | 数组下标越界或节点下标越界 | `insert_at`/`remove`/`take` 下标越界、`encode_node_fhbin` 根 id 越界 |
 | `TypeMismatch` | 操作要求的容器类型不符 | 对非对象执行 `insert`/`key`，对非数组执行 `push`/`insert_at` |
 | `KeyExists` | 插入已存在的键 | `insert_new` 遇到已存在键（容器保持不变） |
-| `InvalidOperation` | 当前状态不允许该操作 | `DocBuilder` 未开始容器/对象缺少 `key`/未结束容器即 `finish`；不匹配的 `end_array`/`end_object` |
+| `InvalidOperation` | 当前状态不允许该操作 | `DocBuilder` 未开始容器/对象缺少 `key`/未结束容器即 `finish`；不匹配的 `end_array`/`end_object`；`write_json`/`write_msgpack` 底层 `io::Write` 写入失败（无独立 I/O 错误码，映射为该码） |
+
+## 外部格式适配（JSON / TOML / MessagePack）
+
+| `ErrorCode` | 含义 | 常见触发 |
+|---|---|---|
+| `UnsupportedType` | 格式不支持该根类型或值类型 | TOML 写出时根不是 `Object`；MessagePack 解码 `ext` 扩展类型（`0xc7`–`0xc9`、`0xd4`–`0xd8`） |
+| `UnsupportedValue` | 值在当前格式中无表示 | JSON 写出 `Bin` 或非有限 `Dec`；TOML 写出 `Null`/`Bin`、混合数组含 `Object`、数组元素/嵌套数组中出现 `Object` 但非表数组形态 |
+| `InvalidKeyType` | 键类型不满足格式要求 | MessagePack `map` 的键不是 `str` 或 `bin`（整数、浮点、布尔、nil、数组、map、ext 等） |
+| `ValueOutOfRange` | 值超出 `fh_data` 值模型范围 | MessagePack 无符号整数（`uint64`）大于 `i64::MAX` |
+| `InvalidSyntax` | 外部格式语法错误 | JSON 严格 RFC 8259 语法错误（注释、尾逗号、单引号、非有限字面量、前导零、非法转义、未转义控制字符、尾随数据、BOM 等）；TOML 语法错误（含 `span` 起始位置）与 TOML 整数/浮点字面量越界 |
+
+格式相关语义补充：
+
+- JSON 整数超 `i64` 返回 `ParseIntOverflow`；浮点溢出/下溢丢精度返回 `NumberOutOfRange`；`from_json_slice` 非法 UTF-8 返回 `InvalidUtf8`（位置为 `valid_up_to`）。
+- TOML 重复键/重复表返回 `DuplicateKey`；语法错误 `pos` 取自解析器错误 `span` 起点。
+- MessagePack 截断统一返回 `Truncated`；尾随多余字节返回 `InvalidStructure`；保留 tag `0xc1` 返回 `InvalidTag`；`from_msgpack_owned` 不复制输入 `Vec`。
+- 格式解析/生成失败不返回部分文档；`to_json_vec`/`write_json`/`to_msgpack_vec`/`write_msgpack` 在写出前先完成对象键唯一性与不可表示值校验（`write_*` 校验失败时不写入任何字节）；输出大小超过 4 GiB 返回 `LengthOverflow`。
+- JSON/TOML 对象键与文本值必须为合法 UTF-8；MessagePack 输出对象键时，合法 UTF-8 键编码为 `str`，非法 UTF-8 键编码为 `bin`（解码保持字节精确往返）。
 
 ## 位置与辅助字段约定
 

@@ -37,6 +37,12 @@ pub enum ErrorCode {
     TypeMismatch,
     KeyExists,
     InvalidOperation,
+    // External format adapters
+    UnsupportedType,
+    UnsupportedValue,
+    InvalidKeyType,
+    ValueOutOfRange,
+    InvalidSyntax,
 }
 
 impl ErrorCode {
@@ -64,6 +70,11 @@ impl ErrorCode {
             ErrorCode::TypeMismatch => "TypeMismatch",
             ErrorCode::KeyExists => "KeyExists",
             ErrorCode::InvalidOperation => "InvalidOperation",
+            ErrorCode::UnsupportedType => "UnsupportedType",
+            ErrorCode::UnsupportedValue => "UnsupportedValue",
+            ErrorCode::InvalidKeyType => "InvalidKeyType",
+            ErrorCode::ValueOutOfRange => "ValueOutOfRange",
+            ErrorCode::InvalidSyntax => "InvalidSyntax",
         }
     }
 }

@@ -3,11 +3,11 @@
 | 项 | 内容 |
 |---|---|
 | 文档名称 | fh_data 技术设计文档 |
-| 版本 | v1.2 |
+| 版本 | v1.3 |
 | 日期 | 2026-12-16 |
-| 状态 | 已实现（与实现同步，基准结果见 `bench/results/latest.json`） |
-| 需求基线 | `docs/PRD.md` v2.1 |
-| 关联文档 | `README.md`、`docs/FHBIN_SPEC.md`（FhBin 格式规范，本文章节 4 为设计说明） |
+| 状态 | 核心已实现；外部格式支持 API 已实现（见 §5.1 与 `docs/UPGRADE.md`） |
+| 需求基线 | `docs/PRD.md` v2.3 |
+| 关联文档 | `README.md`、`docs/FHBIN_SPEC.md`（FhBin 格式规范，本文章节 4 为设计说明）、`docs/UPGRADE.md`（JSON / TOML / MessagePack 格式支持升级方案） |
 
 > 本文档回答"**如何实现** PRD 定义的需求"：数据结构、内存布局、格式布局、API 形态与关键算法。PRD 定义"**做什么**"，两者冲突时以 PRD 为准并修订本文档。FhBin 字节布局的**规范文本**以独立格式规范为唯一事实源，本文第 4 章描述其设计意图与校验流程。
 
@@ -23,7 +23,7 @@
 
 ## 2. 总体架构
 
-单 crate，无强制第三方依赖（仅 `std`）；`serde` 为可选 feature，关闭时零额外依赖。
+单 crate，默认构建启用 `formats`（`json` / `toml` / `msgpack` 与 `serde` 及对应格式依赖）；可通过 `default-features = false`（或关闭默认 feature）排除全部可选依赖，此时核心零第三方依赖。
 
 ```text
 src/
@@ -42,7 +42,12 @@ src/
     varint.rs     规范变长整数（编码、解码、最小性校验）
     encode.rs     FhBin 编码器
     decode.rs     FhBin 解码器
-  serde/          feature = "serde"：Serialize / Deserialize 适配
+  serde_impl.rs   feature = "serde"：Serialize / Deserialize 适配
+  format/         外部格式支持适配（JSON / TOML / MessagePack，feature 门控；见 §5.1）
+    mod.rs        公共值映射/错误辅助
+    json.rs       feature = "json"：JSON 编解码适配
+    toml.rs       feature = "toml"：TOML 编解码适配
+    msgpack.rs    feature = "msgpack"：MessagePack 编解码适配
 tests/            集成与属性测试、畸形输入测试
 benches/          基准（固定语料 + 输出 JSON 报告）
 ```
@@ -500,6 +505,71 @@ API 细节约定：
 - **`DocBuilder` 不做键唯一性检查**（降低构造热路径成本）；唯一性由 `validate_strict()` 检出，文档须提示。`DocMut` 的 `insert`/`insert_new` 仍维持容器内键唯一。
 - serde（FR-08）：`Serialize` 直接遍历节点；`Deserialize` 用 `DocBuilder` 构造 owned 文档并在结束时校验对象键唯一性（重复键返回错误）（`visit_str`/`visit_borrowed_str`/`visit_bytes` 等统一复制进自有缓冲，生命周期实现为 `impl<'de, 'a> Deserialize<'de> for Doc<'a>`（输出 owned，兼容 `DeserializeOwned` 与 `Doc<'static>`））；对象保持输入顺序；字节串走 `visit_bytes`；在文本格式中的有损表示写入 README 说明。
 
+### 5.1 外部格式支持 API（feature 门控，已实现）
+
+> 本节为 PRD v2.3 FR-09 的设计说明，已于 0.2.0 实现；实施阶段、决策与验收见 `docs/UPGRADE.md`。
+
+**Feature 设计**
+
+| Feature | 依赖 | 能力 |
+|---|---|---|
+| 默认（`default = ["formats"]`） | `formats` | FhBin / 访问 / 编辑 / 构造 + 三类格式 API | 默认构建包含三类格式支持 |
+| `serde` | `dep:serde` | 通用 `Serialize` / `Deserialize`（既有） | 默认构建经格式 feature 间接启用 |
+| `json` | `serde`、`dep:serde_json` | JSON API |
+| `toml` | `serde`、`dep:toml` | TOML API |
+| `msgpack` | `serde`、`dep:rmp-serde` | MessagePack API |
+| `formats` | `json` + `toml` + `msgpack` | 聚合 feature |
+
+默认构建必须包含 `json`、`toml`、`msgpack` 三类格式 API（经 `default = ["formats"]`）。格式能力隔离在格式模块内，核心 FhBin/访问/构造代码不因启用格式能力改变；通过 `default-features = false` 可关闭默认 feature 并按需启用，此时依赖树无第三方格式依赖且与核心实现一致。
+
+**API 形态**
+
+```rust
+// feature = "json"
+impl<'a> Doc<'a> {
+    pub fn from_json(src: &'a str) -> Result<Doc<'a>, Error>;
+    pub fn from_json_slice(src: &'a [u8]) -> Result<Doc<'a>, Error>;
+    pub fn from_json_owned(src: String) -> Result<Doc<'static>, Error>;
+}
+impl Doc<'_> {
+    pub fn to_json_string(&self) -> Result<String, Error>;
+    pub fn to_json_vec(&self) -> Result<Vec<u8>, Error>;
+    pub fn write_json(&self, out: &mut impl std::io::Write) -> Result<(), Error>;
+}
+
+// feature = "toml"
+impl Doc<'static> {
+    pub fn from_toml(src: &str) -> Result<Doc<'static>, Error>;
+}
+impl Doc<'_> {
+    pub fn to_toml_string(&self) -> Result<String, Error>;
+}
+
+// feature = "msgpack"
+impl<'a> Doc<'a> {
+    pub fn from_msgpack(buf: &'a [u8]) -> Result<Doc<'a>, Error>;
+    pub fn from_msgpack_owned(buf: Vec<u8>) -> Result<Doc<'static>, Error>;
+}
+impl Doc<'_> {
+    pub fn to_msgpack_vec(&self) -> Result<Vec<u8>, Error>;
+    pub fn write_msgpack(&self, out: &mut impl std::io::Write) -> Result<(), Error>;
+}
+```
+
+说明：
+
+- API 以条件编译的 `impl` 块提供；各格式错误类别沿用/扩展现有 `ErrorCode`（新增 `UnsupportedType`、`UnsupportedValue`、`InvalidKeyType`、`ValueOutOfRange`、`InvalidSyntax`），实现时同步更新 `docs/ERROR_CODES.md`。
+- 完整值映射、格式限制与错误场景见 `docs/UPGRADE.md` §5.5、§6；核心约束：对象重复键拒绝、深度 ≤ 128、文档 ≤ 4 GiB、无法表示的值显式报错不静默丢失。
+
+**实现现状（0.2.0，详见 `docs/UPGRADE.md` §13）**
+
+- 模块布局：`src/format/mod.rs`（共享长度检查、键唯一性校验、I/O 错误与栈格式化辅助）、`src/format/json.rs`、`src/format/toml.rs`、`src/format/msgpack.rs`，均按各自 feature 条件编译；公开方法以条件 `impl` 块挂载于 `Doc`，不新增公开模块/重导出。
+- **JSON**：自有严格 RFC 8259 解析器与确定性紧凑写出器。解析经 `DocBuilder::with_source`：无转义字符串/键直接用 `str_borrowed`/`key_borrowed` 绑定输入偏移（`key_borrowed` 为 crate 内部新增方法），转义结果经解析器复用的暂存 `String` 写入 `aux`（`DATA_AUX`/`KEY_AUX` 标记）；`from_json_owned` 将 `String::into_bytes()` 移入 `Store.owned` 并保留 aux 偏移；输出先校验重复键/不可表示值，再通过通用 sink 直接写 `Vec<u8>` 或 `io::Write`，容量按主缓冲长度 + 节点数预估；整数使用栈上十进制格式化避免 `fmt` 开销。
+- **MessagePack**：自有解码/编码器，覆盖全部标准 tag；`from_msgpack` 用借出式 `str_borrowed`/`bytes_borrowed`/`key_borrowed` 零拷贝引用输入；`from_msgpack_owned` 将 `Vec<u8>` 移入 `Store.owned`（偏移不变，无复制）；`map` 键严格限定 `str`/`bin` 并校验 UTF-8，重复键由解析后 `validate_object_keys_unique` 统一判定；输出校验后流式写入，整数最短 tag、`Dec` 固定 `f64` 位型；对象键按 UTF-8 合法性编码为 `str` 或 `bin`。
+- **TOML**：解析使用 `toml` 0.8（`preserve_order` 保持表顺序、`unbounded` 解除其 80 层默认递归限制）；自有词法深度预扫描按 128 容器精确校验数组/内联表/点号键/表头并跳过字符串与注释，深度 >16 时在专用 16 MiB 栈线程中解析以避免小栈溢出；解析结果经 `DocBuilder` 转为 owned `Doc`（日期时间 `Datetime::to_string()` → 规范化 RFC 3339 `Text`）；写出由自有确定性写出器完成（标量在前、嵌套表/表数组在后，裸键/引号键与转义，表数组 `[[...]]`，混合数组对象报 `UnsupportedValue`）。
+- **测试与基准**：`tests/format_json.rs`、`tests/format_toml.rs`、`tests/format_msgpack.rs`、`tests/format_fuzz.rs` 覆盖往返、映射边界、严格语法、重复键、深度 128/129、零拷贝指针归属、owned 无复制、截断/位翻转/随机字节；`benches/formats_bench.rs` 为独立固定语料格式基准（结果 `bench/results/formats_latest.json`、报告 `docs/FORMAT_BENCHMARK_REPORT.md`）。
+- **发布版本与 MSRV**：0.2.0；`rust-version = "1.83"`（核心 `const` 数值转位 API 约束，高于格式依赖 1.66/1.71 MSRV）。
+
 ## 6. 关键算法
 
 ### 6.1 对象键查找
@@ -549,13 +619,13 @@ API 细节约定：
 
 ### 6.6 数值处理
 
-- **职责边界**：数值文本解析/格式化是标量级辅助接口（供 serde 互操作与上层自定义格式集成，PRD FR-05）；本库不提供任何文本文档格式（JSON/TOML/YAML 等）的解析或输出。
+- **职责边界**：数值文本解析/格式化是标量级辅助接口（供 serde 互操作与上层自定义格式集成，PRD FR-05）；核心 FhBin 不依赖文本文档格式，JSON / TOML / MessagePack 作为默认构建启用的格式适配 API 设计见 §5.1 与 `docs/UPGRADE.md`（YAML 等其他文本格式不提供）。
 - **`Int`（i64）**：解析按字节手动扫描（无分配、无 String）：符号、数字累加用 `checked_mul/checked_add`，越界返回 `ParseIntOverflow`（覆盖 `i64::MIN/MAX` 边界）。FhBin 的 zigzag varint 覆盖 `i64` 全范围。
 - **`Dec`（f64）文本转换**：解析用 Rust `core` 的 `str::parse::<f64>()`（正确舍入）；格式化对有限值使用核心最短往返格式化（`Display` 最短且可往返），不分配（写进调用方缓冲）或使用栈上缓冲；`-0.0` 保留符号位。
 - **非有限值与下溢**：
   - **数字文本解析拒绝非有限结果**：`1e999` 等解析为 `±inf` 的文本、非有限字面量（`NaN`/`inf` 等）均返回 `NumberOutOfRange`；下溢为 `0` 但有效数字非零（如 `1e-400`）同样返回 `NumberOutOfRange`（丢精度拒绝）。
   - **值模型与 FhBin 保留位型**：`DocMut::dec(f64)` / 构造器允许任意 `f64`（含 `NaN`、`±Inf`），FhBin 按 IEEE-754 位型 8 字节小端原样编码，不规范化 NaN（见 4.3）；`-0.0` 符号位保留。
-  - **标量文本格式化约定**：有限值走最短往返格式化；非有限值按 IEEE 文本名称输出（`NaN`、`inf`、`-inf`）。本库不存在文本文档输出，不做 JSON 风格 `null` 映射；serde 目标格式对非有限值的表示由该格式自身决定。
+  - **标量文本格式化约定**：有限值走最短往返格式化；非有限值按 IEEE 文本名称输出（`NaN`、`inf`、`-inf`）。核心不做文本文档输出与 `null` 映射；serde 与格式适配目标对非有限值的表示由对应格式规则决定（JSON 格式适配拒绝非有限 `Dec`，TOML 映射 `nan`/`inf`，见 `docs/UPGRADE.md`）。
 - 类型不匹配：转换接口返回 `None`，便捷取值返回约定默认值（0/0.0/false）。`as_i64()` 对超出 i64 范围的 `Dec` 按浮点饱和语义处理（如 `1e300` → `i64::MAX`、`NaN` → `0`）。
 
 ### 6.7 比较与哈希
@@ -597,13 +667,13 @@ API 细节约定：
 
 PRD 6.2 全部指标达到达标线（AC-08）：典型文档 FhBin v2 编码 **3.76 GB/s**（复用 3.75 GB/s；达标线 ≥1.0，目标 ≥2.0）；解码 **270.4 M nodes/s**、3.57 GB/s（达标线 ≥200 M nodes/s 且 ≥2.4 GB/s，目标 ≥250 M nodes/s）；8 成员键查找 ~9.2 ns、大对象索引查找 ~8.2 ns、顺序遍历 ~8,091 M nodes/s、子树跳过 ~0.28 ns、标量取值 ~0.24 ns、小数组随机访问 ~1.7 ns；`DocMut` 构造 **17.3 M 对象/s**、`DocBuilder` 新建 **17.9 M 对象/s**、复用 **37.7 M 对象/s**，全部达到目标。
 
-PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与进程，全部取三者最优数）：编码吞吐比中位 **1.302×**（达标 ≥0.90×，目标 ≥1.00×）、解码吞吐比中位 **3.846×**（达标 ≥1.50×，目标 ≥2.00×）；高键重复语料载荷为最优实现的 **0.238×**（减少 76.2%）；其余语料载荷比中位 **1.004**（达标 ≤1.05；`deep_nested` 1.093 为 v2 残余取舍）；小文档编码/解码延迟加速 **1.528× / 1.710×**（目标均 ≥1.20×）；所有单个语料编码吞吐比 ≥1.052×、解码 ≥1.364×。EiData 同进程对标（3-run median）见 `docs/BENCHMARK_REPORT.md`：v2 载荷 `small` -23%、`config_1m` -11%、`large_*` -11%；`strings_1m`/`wide_10k` 编解码 1.17×/1.36×、1.15×/1.17×，`config/large` 编码 1.26×~1.27×、解码 1.07×~1.20×，`small` 解码 1.28×（328 B / 2 次），`strings_1m` 解码分配 288 KB；仅 `ints_100k` 编码约 0.881× 仍有小幅残余差距。
+PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与进程，全部取三者最优数）：编码吞吐比中位 **1.341×**（达标 ≥0.90×，目标 ≥1.00×）、解码吞吐比中位 **3.835×**（达标 ≥1.50×，目标 ≥2.00×）；高键重复语料载荷为最优实现的 **0.238×**（减少 76.2%）；其余语料载荷比中位 **1.004**（达标 ≤1.05；`deep_nested` 1.093 为 v2 残余取舍）；小文档编码/解码延迟加速 **1.627× / 1.696×**（目标均 ≥1.20×）；所有单个语料编码吞吐比 ≥1.061×、解码 ≥1.418×。EiData 同进程对标（3-run median）见 `docs/BENCHMARK_REPORT.md`：v2 载荷 `small` -23%、`config_1m` -11%、`large_*` -11%；`strings_1m`/`wide_10k` 编解码 1.17×/1.36×、1.15×/1.17×，`config/large` 编码 1.26×~1.27×、解码 1.07×~1.20×，`small` 解码 1.28×（328 B / 2 次），`strings_1m` 解码分配 288 KB；仅 `ints_100k` 编码约 0.881× 仍有小幅残余差距。
 
 **分配约束**：访问热路径零分配；解码 ≤ 4 次（`tests/alloc_count.rs` 覆盖典型/字典/8000 键宽对象/>1M 节点/嵌套宽对象/畸形巨大根计数/混合借出源）；`DecodeLimits` 可在不受信任输入场景限制节点/键/逻辑分配字节上限（默认不限制且走无额外分支路径）；编码按节点数与字节负载预估输出容量，动态字节写入使用分块 helper，字典缓存命中短键内联比较；`bench/check_regression.py`、`bench/run_eidata_compare_median.py` 与 `bench/run_bench_gate.sh` 固化基线与回归门禁，CI 在无外部 EiData 仓库时显式跳过 EiData 段。
 
 ## 9. 测试与基准计划
 
-（与 PRD D3–D5、AC-01～AC-11 对齐）
+（与 PRD D3–D5、AC-01～AC-12 对齐）
 
 - **单元测试**：每个模块内部的边界与算法测试（varint 极值/最短性、位域打包、路径解析、数值解析溢出与边界、哈希一致性）。
 - **属性/往返测试**：随机生成文档（各类型、深浅嵌套、宽对象、空容器、标量根、转义/非 UTF-8 键、非法 UTF-8 文本）→ encode → decode → 与原文等价；再编码字节完全一致（确定性）。equivalence 按 PRD 比较规则（含顺序无关/顺序相关）。
@@ -611,7 +681,7 @@ PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与�
 - **编辑/构造器测试**：每个编辑操作前后不变量（validate 全通过）、顺序、子树整体移除、失败不改变状态；`DocBuilder` 与 `DocMut` 构造同构文档结果一致（AC-06）；借出式写入的偏移正确性与 `source` 越界拒绝。
 - **性能基准**：固定语料（典型配置、大文档、宽对象、深层嵌套、数值密集、字符串密集）；`--release`、`lto="thin"`、`codegen-units=1`、单线程；多次取中位数结果写 `bench/results/latest.json`；对 4 个待补项先建基准再实现优化。
 - **分配测试**：访问热路径零分配、解码 ≤ 4 次分配、复用构造零新分配（可用计数分配器在测试构建中验证）。
-- **feature 矩阵**：`cargo test`、`cargo test --features serde`、`cargo test --no-default-features`。
+- **feature 矩阵**：默认构建（包含 `formats`）`cargo test`、`cargo test --no-default-features`、`cargo test --no-default-features --features serde`、单独/组合格式 feature 测试；格式功能往返、映射边界、错误、畸形输入与零拷贝测试已覆盖（AC-12）。
 - **校验与安全**：`validate`/`validate_strict` 对人为破坏的内部状态能检出；大端目标编译失败（可用交叉编译检查）。
 - **已决语义回归测试**（锁住第 12 章决策）：`Dec` 精确比较（`-0.0 == +0.0`、NaN == NaN、纳秒级差异不等）；FhBin 对 `-0.0`/`NaN`/`±Inf` 位型逐位往返；数字解析对 `1e999`/`1e-400` 返回 `NumberOutOfRange`；标量文本格式化非有限值输出（`NaN`/`inf`/`-inf`）；`to_mut()` 对非法 UTF-8 文本/键返回 `InvalidUtf8`、`to_mut_shallow()` 容器置空；`DocBuilder` 重复键由 `validate_strict()` 检出；字典启用与内联两种编码形态均可解码；尾随/声明外多余字节被拒绝。
 
@@ -625,6 +695,8 @@ PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与�
 | M3 编辑与构造器 | `doc_mut.rs`、`builder.rs` | 编辑语义、freeze、复用与吞吐达标 |
 | M4 数值、比较、可选 serde | `num.rs`、`doc.rs` 比较、`serde/` | 功能验收通过 |
 | M5 性能调优与基准门禁 | `benches/`、`fhbin` 优化、分层阈值复核 | 第 6 章指标达成或偏差受控 |
+| M6 格式支持 API（已实现） | `format/*`、`error.rs`、feature 声明 | 默认构建包含三类格式 API 与依赖；导入导出、映射与错误测试通过；`--no-default-features` 无第三方依赖 |
+| M7 格式性能与加固（已实现） | `format/*` 零拷贝优化、格式基准与 fuzz | JSON / MessagePack 零拷贝与格式基准完成；feature 矩阵与畸形输入测试通过 |
 
 ## 11. 风险与应对（实现视角）
 
@@ -648,6 +720,7 @@ PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与�
 5. **附加数据段当前版本的合法形态** → 采用可选段演进规则（flags 标记 + 长度前缀，按长度跳过）：`EXTRA` 置位时按 `extra_len` 校验边界并整段跳过（内容不透明、不解释）；**规范编码器永不产生非空附加段**（`EXTRA`/`extra_len` 恒为 0）；未知 flag 位必须为 0 并拒绝。
 6. **是否增加极短字符串/小整数内联变体** → **不增加**。保持 `tag + payload` 简单规范：布尔已由 tag 内联、小整数由 zigzag varint 自然压缩为 1–2 字节；不为极短字符串引入额外内联编码。若未来确需变更，递增 `version`，不在同版本扩展 tag。
 7. **解码输入是否允许尾部多余数据** → **不允许**：`total_len == input.len()`，节点流/字典/附加段必须精确耗尽声明长度，声明之外的任何字节都报错。拼接/流式场景由调用方按头部 `total_len` 自行切分后再传入。
+8. **外部格式支持定位（v1.3 设计，0.2.0 实现）** → JSON / TOML / MessagePack 作为默认构建启用的格式支持 API（`default = ["formats"]`，可用 `default-features = false` 裁剪掉格式依赖），不改变核心 FhBin 行为与核心性能；无法表示的值显式报错；完整决策、映射与实施记录见 `docs/UPGRADE.md`。
 
 ---
 

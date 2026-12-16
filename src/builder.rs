@@ -226,6 +226,29 @@ impl<'src> DocBuilder<'src> {
         Ok(())
     }
 
+    /// Records a pending object key as a borrowed slice of the bound source.
+    #[cfg(any(feature = "json", feature = "msgpack"))]
+    #[inline]
+    pub(crate) fn key_borrowed(&mut self, slice: &'src [u8]) -> Result<()> {
+        if self.top == 0 {
+            return Err(Error::simple(ErrorCode::InvalidOperation));
+        }
+        let frame_idx = self.stack[(self.top - 1) as usize];
+        if self.nodes[frame_idx as usize].tag != ValueTag::Object as u8 {
+            return Err(Error::simple(ErrorCode::InvalidOperation));
+        }
+        if self.pending_key.is_some() {
+            return Err(Error::simple(ErrorCode::InvalidOperation));
+        }
+        let (off, len) = self.borrowed_span(slice)?;
+        self.pending_key = Some(PendingKey {
+            off,
+            len,
+            needs_aux_flag: false,
+        });
+        Ok(())
+    }
+
     #[inline]
     fn finish_scalar(&mut self, node: Node) -> Result<()> {
         self.check_can_add(false)?;

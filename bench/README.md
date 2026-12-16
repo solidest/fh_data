@@ -1,11 +1,13 @@
 # 基准说明
 
-人类可读的汇总报告见 [`docs/BENCHMARK_REPORT.md`](../docs/BENCHMARK_REPORT.md)（含 MessagePack 对照与 EiData 对标）。当前被测格式为 **FhBin version 2**；`bench/results/eidata_compare_baseline.json` 保留 v0.1.0（FhBin v1）升级前对标基线用于对比。
+人类可读的核心汇总报告见 [`docs/BENCHMARK_REPORT.md`](../docs/BENCHMARK_REPORT.md)（含 MessagePack 对照与 EiData 对标）。当前被测版本为 **fh_data 0.2.0**（FhBin version 2 + 默认 `formats` 接口）；`bench/results/eidata_compare_baseline.json` 保留 v0.1.0（FhBin v1）升级前对标基线用于对比。格式适配（JSON / TOML / MessagePack）使用独立的固定语料基准与报告 [`docs/FORMAT_BENCHMARK_REPORT.md`](../docs/FORMAT_BENCHMARK_REPORT.md)，结果写入 `bench/results/formats_latest.json`，与核心 FhBin 指标隔离。
 
 基准采用固定语料、单线程、`--release` / bench 构建配置（`opt-level=3`、`lto="thin"`、`codegen-units=1`），每个指标运行 7 次测量并取中位数；每次运行先做 CPU 频率预热。完整环境信息、依赖版本、各语料完整结果与达标判定写入 `bench/results/latest.json`，初始基线快照保存在 `bench/results/baseline.json`。EiData 对标推荐使用多次完整运行的中位数：
 
 ```bash
-cargo bench
+cargo bench                                    # 核心 FhBin 基准 + MessagePack 对照 + 格式基准（formats_latest.json）
+cargo bench --bench formats_bench              # 仅运行 JSON / TOML / MessagePack 格式基准 -> bench/results/formats_latest.json
+cargo bench --no-default-features --bench bench --bench msgpack_compare  # no-default 核心对照（按需另存为 bench/results/latest_no_default.json）
 python3 bench/run_eidata_compare_median.py 3   # 3 次完整 harness，按指标取中位数 -> bench/results/eidata_compare.json
 ./bench/run_bench_gate.sh                      # 真实基准 + 门禁（自动检测外部 EiData 仓库；缺失时显式跳过）
 python3 bench/check_regression.py              # 已提交制品/基线门禁；--skip-eidata 可显式跳过外部对标
@@ -19,7 +21,8 @@ python3 bench/check_regression.py              # 已提交制品/基线门禁；
 
 ## 当前结果摘要
 
-- PRD 6.2 全部达标线与目标通过：编码 3.76 GB/s（复用 3.75）、解码 270.4 M nodes/s / 3.57 GB/s、`DocMut` 构造 17.3 M/s、`DocBuilder` 新建/复用 17.9 / 37.7 M/s。
-- PRD 6.3（三实现最优基线）全部目标通过：编码吞吐比中位 1.302×、解码中位 3.846×、`small_doc` 编解码延迟加速 1.528× / 1.710×；v2 载荷比 `deep_nested` 1.093×（v1 2.178×）、`numeric_dense` 1.032×、`small_doc` 1.217×、`repeated_keys` 0.238×（压缩 76.2%）；其余语料载荷比中位 1.004。
+- PRD 6.2 全部达标线与目标通过（0.2.0 默认 formats 构建复测）：编码 3.787 GB/s、解码 276.4 M nodes/s、`DocMut` 构造 16.0 M/s、`DocBuilder` 新建/复用 16.1 / 37.0 M/s；`--no-default-features` 核心构建同样全部通过（编码 3.859 GB/s、解码 285.7 M nodes/s）。
+- PRD 6.3（三实现最优基线）全部目标通过：编码吞吐比中位 1.341×、解码中位 3.835×、`small_doc` 编解码延迟加速 1.627× / 1.696×；v2 载荷比 `deep_nested` 1.093×（v1 2.178×）、`numeric_dense` 1.032×、`small_doc` 1.217×、`repeated_keys` 0.238×（压缩 76.2%）；其余语料载荷比中位 1.004。
 - EiData 对标（3-run median）：`strings_1m`/`wide_10k` 编解码 1.17×/1.36×、1.15×/1.17×，`config/large` 编码约 1.26×，`large` 解码 1.07×~1.20×，`small` 载荷/解码 0.769× / 1.28×（328 B / 2 次分配），`strings_1m` 解码分配 288 KB（较 v1 基线 -28%）；构造与遍历/访问总体 ≥0.85×（借用 helper 7 节点构造 1.323×）。残余弱项：`ints_100k` 编码约 0.881×、小数组随机访问 0.906×。
-- 回归门禁：`check_regression.py` 对比 EiData 基线与 PRD/MessagePack 判定，支持 `--skip-eidata` 与缺失制品自动跳过，并输出解码分配变化。
+- 回归门禁：`check_regression.py` 对比 EiData 基线与 PRD/MessagePack 判定，支持 `--skip-eidata` 与缺失制品自动跳过，并输出解码分配变化。0.2.0 默认构建（formats）与 `--no-default-features` 两套核心基准均通过 PRD 6.2/6.3 判定，结果分别保存在 `bench/results/latest.json` 与 `bench/results/latest_no_default.json`。
+- 格式适配基准（0.2.0）：JSON 解析 0.46–1.21 GB/s（4/5 语料快于 `serde_json`）、生成 0.34–1.15 GB/s；MessagePack 解析 0.40–4.50 GB/s（零拷贝）、生成 0.46–2.96 GB/s；TOML 解析 0.029–0.303 GB/s、生成 0.25–0.75 GB/s（基线记录，非核心达标项）。完整数据与对照见 `bench/results/formats_latest.json` 与 [`docs/FORMAT_BENCHMARK_REPORT.md`](../docs/FORMAT_BENCHMARK_REPORT.md)。

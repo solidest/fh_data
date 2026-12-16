@@ -4,10 +4,10 @@
 |---|---|
 | 文档名称 | fh_data —— 高性能通用文档数据树库产品需求文档 |
 | 产品/库名称 | **fh_data** |
-| 文档版本 | v2.2 |
+| 文档版本 | v2.3 |
 | 状态 | 生效 |
 | 日期 | 2026-12-16 |
-| 关联文档 | `README.md`、`docs/DESIGN.md`、`docs/FHBIN_SPEC.md` |
+| 关联文档 | `README.md`、`docs/DESIGN.md`、`docs/FHBIN_SPEC.md`、`docs/UPGRADE.md` |
 | 核心定位 | 面向无 schema 文档数据的高性能存储、访问、编辑与二进制编解码库 |
 | 实现语言 | 纯 Rust |
 | 二进制格式 | **FhBin** |
@@ -20,6 +20,7 @@
 | v2.0 | 2026-12-16 | 去掉值标签相关需求；去掉文本格式相关功能需求；去掉对其它实现和行为兼容的参考约束；精简非必要的实现约束与固定指标，聚焦性能目标与核心能力 |
 | v2.1 | 2026-12-16 | 去掉实测结果对照；新增与主流高性能 MessagePack 库的性能对照需求与验收口径 |
 | v2.2 | 2026-12-16 | FhBin 升级为 version 2 且为唯一格式（移除 v1 兼容）；新增可选解码资源限制（DecodeLimits）与短 tag 规范化要求 |
+| v2.3 | 2026-12-16 | 新增 JSON / TOML / MessagePack 格式支持 API 需求、映射与验收标准；默认构建包含三类格式 API；配套升级方案见 `docs/UPGRADE.md` |
 
 ---
 
@@ -45,7 +46,7 @@
 - 支持零拷贝解码：字符串与键直接引用输入缓冲。
 - 提供自定义紧凑二进制格式 **FhBin**：单格式、快速编解码、体积紧凑。
 - 提供只读访问、可变编辑、追加式构造与缓冲区复用能力。
-- 纯 Rust 实现，可选 serde 互操作。
+- 纯 Rust 实现，默认构建包含 JSON / TOML / MessagePack 三类格式支持 API（可通过关闭默认 feature 排除格式依赖）。
 - **高性能是项目优先考量的第一目标**：功能设计、数据结构与 API 取舍均以性能为首要依据。
 
 ### 1.3 产品目标
@@ -55,14 +56,14 @@
 | G1 | 性能优先 | 编解码、访问与构造吞吐显著优于常见文档树实现，并以可重复基准持续验证。 |
 | G2 | 零拷贝与低分配 | 解码后字符串/键零拷贝；访问热路径零分配；编解码与构造减少不必要分配。 |
 | G3 | 内存紧凑 | 节点与文档元数据紧凑，键等辅助数据按需分配。 |
-| G4 | 能力完整 | 覆盖编解码、访问查询、构造、编辑、比较、数值处理与可选 serde 互操作。 |
+| G4 | 能力完整 | 覆盖编解码、访问查询、构造、编辑、比较、数值处理、JSON / TOML / MessagePack 格式支持与 serde 互操作。 |
 | G5 | 安全可预测 | 畸形输入不 panic、不越界；无锁、无全局可变状态；输出确定。 |
-| G6 | 易于集成 | 接口简洁，支持跨线程共享只读文档，可选 serde 生态适配。 |
+| G6 | 易于集成 | 接口简洁，支持跨线程共享只读文档，默认提供外部格式转换与 serde 生态适配。 |
 
 ### 1.4 非目标
 
-- 不提供任何文本数据格式（JSON/TOML/YAML 等）的解析或生成能力；文本侧仅保留标量级数值文本解析/格式化辅助接口（见 FR-05）与可选 `serde` 互操作（见 FR-08）。
-- 不承诺与外部二进制线格式兼容；跨语言交换由各方按 FhBin 规范实现或经 serde 适配。
+- 核心定位仍为 FhBin 与高性能文档树；JSON / TOML / MessagePack 作为默认构建启用的格式互操作 API（见 FR-09），可通过关闭默认 feature 排除格式依赖；格式实现隔离在格式模块内，不进入核心 FhBin/访问/构造热路径，不改变核心性能目标；YAML 等其他文本格式不提供。
+- FhBin 不与外部二进制线格式字节兼容；跨语言二进制交换可通过 MessagePack 支持 API 或各方按 FhBin 规范实现。
 - 不提供内存池、Arena 或自定义分配器 API。
 - 不提供节点级引用/共享（整体共享使用 `Arc<Doc>`）。
 - 不实现 SIMD 加速（当前为纯安全标量实现）。
@@ -109,7 +110,7 @@
 | `Int` | 有符号 64 位整数 | 超出 `i64` 范围需报错 |
 | `Dec` | IEEE-754 双精度浮点 | FhBin 按位型原样逐位往返；文本转换保持正确舍入 |
 | `Text` | 逻辑 UTF-8 文本 | 校验可延迟，对外只暴露合法 `&str` |
-| `Bin` | 任意字节串 | 由 API 构造或 FhBin 解码产生 |
+| `Bin` | 任意字节串 | 由 API 构造或 FhBin / MessagePack 解码产生；JSON / TOML 无此类型（写出返回错误） |
 | `Array` | 有序数组 | 保持插入顺序 |
 | `Object` | 有序、键唯一映射 | 顺序为首次插入顺序，键比较区分大小写 |
 
@@ -227,13 +228,56 @@
 3. 文档字符串/键在未发生转义或复制时直接引用输入缓冲；需要复制的数据写入内部独立缓冲。
 4. 文档提供容量收缩等内存管理接口（按需使用，不作为热路径要求）。
 
-### FR-08 可选 serde 互操作（P2）
+### FR-08 serde 互操作（P2，feature 开关）
 
-1. 通过可选 feature 提供 `Serialize` / `Deserialize`，用于与外部格式生态转换与集成。
-2. 该能力定位为互操作路径，**不作为性能关键路径**；性能敏感场景使用原生接口与 FhBin。
+1. 通过 feature 提供 `Serialize` / `Deserialize`，用于与外部格式生态转换与集成；默认构建因格式支持 API 启用该 feature。
+2. 该能力定位为互操作路径，**不作为性能关键路径**；性能敏感场景使用原生接口与 FhBin。通用 serde 与 JSON / TOML / MessagePack 格式 API 共享值映射与错误约定。
 3. 反序列化产出 owned 文档；支持标量根、空容器、深层嵌套与转义键。
 4. 字节串由 `Deserialize` 正确接收；在文本类格式转换中可能出现有损表示需明确文档说明。
-5. 关闭该 feature 时无额外依赖，不影响核心库功能与性能。
+5. 通过 `default-features = false` 且不启用任何格式/serde feature 时无额外第三方依赖，不影响核心库功能与性能。
+
+### FR-09 JSON / TOML / MessagePack 格式支持 API（P1，默认启用）
+
+**能力要求**
+
+1. **默认构建必须包含 JSON / TOML / MessagePack 三类格式支持 API**：`default = ["formats"]`，`formats = ["json", "toml", "msgpack"]`，各格式 feature 依赖 `serde` 与对应格式适配依赖。可通过 `default-features = false`（或关闭默认 feature）按需排除格式依赖，此时不得引入额外第三方依赖且不影响核心 API、FhBin 编码结果与核心性能。
+2. 每种格式同时提供导入（解析为 `Doc`）与导出（从 `Doc` 生成），并支持借用输入与自有输入形式。
+3. 所有格式 API 统一返回 `Result<T, Error>`，复用现有错误模型并扩展明确错误类别；错误轻量、携带位置、无堆分配。格式错误类别约定：
+   - JSON：语法错误 `InvalidSyntax`、重复键 `DuplicateKey`、整数溢出 `ParseIntOverflow`、浮点范围 `NumberOutOfRange`、非法 UTF-8 `InvalidUtf8`、不可表示值 `UnsupportedValue`；
+   - TOML：根类型错误 `UnsupportedType`、不可表示值（`Null`/`Bin`）`UnsupportedValue`、语法错误 `InvalidSyntax`、重复键 `DuplicateKey`、非法 UTF-8 `InvalidUtf8`；
+   - MessagePack：键类型非法 `InvalidKeyType`、扩展类型 `UnsupportedType`、无符号整数超范围 `ValueOutOfRange`、截断 `Truncated`/`UnexpectedEof`、重复键 `DuplicateKey`、深度超限 `DepthLimit`、非法 UTF-8 `InvalidUtf8`。
+4. 格式 API 的解析与输出遵循数据模型不变量：对象键唯一、嵌套深度 ≤ 128、单文档 ≤ 4 GiB、UTF-8 文本约束与数值范围约束。
+5. 格式 API 与通用 `serde` feature 共享值映射规则与错误约定；启用任意格式 feature 不改变其他 feature 的语义。
+
+**JSON API 要求**
+
+1. 提供解析接口（`from_json`、`from_json_slice`、`from_json_owned`）与输出接口（`to_json_string`、`to_json_vec`、`write_json`）。
+2. 按 RFC 8259 严格解析：拒绝注释、尾逗号、单引号、非有限数字字面量、未转义控制字符；对象重复键返回 `DuplicateKey`；格式语法/数值错误按上述错误类别返回。
+3. 输入必须为合法 UTF-8；无转义场景下字符串与键应支持零拷贝引用输入缓冲，转义结果写入内部缓冲。
+4. `Bin` 无 JSON 表示，输出返回 `UnsupportedValue`；`Dec` 非有限值输出返回 `UnsupportedValue`；输出紧凑且确定。整数/浮点解析范围错误分别返回 `ParseIntOverflow` / `NumberOutOfRange`。
+
+**TOML API 要求**
+
+1. 提供解析接口（`from_toml`）与输出接口（`to_toml_string`）。
+2. TOML 根必须为表：解析结果根为 `Object`；写出时根非 `Object` 返回 `UnsupportedType`。
+3. TOML 不支持 `Null`：写出遇到 `Null` 返回 `UnsupportedValue`；`Bin` 无 TOML 表示，写出返回 `UnsupportedValue`。
+4. 浮点按 TOML 浮点字面量映射，支持 `nan` / `inf` / `-inf`；日期/时间值无独立值类型，解析为规范化文本 `Text`；写出时按普通字符串输出，文档须说明该映射不可逆。
+5. 对象键必须为合法 UTF-8，写出时按 TOML 键规则转义；重复键返回 `DuplicateKey`，非法语法返回 `InvalidSyntax`。
+
+**MessagePack API 要求**
+
+1. 提供解析接口（`from_msgpack`、`from_msgpack_owned`）与输出接口（`to_msgpack_vec`、`write_msgpack`）。
+2. 支持标准类型：nil、bool、int、float32/64、str、bin、array、map；`str`/`bin` 分别映射 `Text`/`Bin`，`map` 映射 `Object`。
+3. `map` 键仅接受 `str` 或 `bin`，其他键类型返回 `InvalidKeyType`；对象重复键返回 `DuplicateKey`；无符号整数超出 `i64::MAX` 返回 `ValueOutOfRange`；`ext` 扩展类型首期返回 `UnsupportedType`；截断输入返回 `Truncated`/`UnexpectedEof`。
+4. 解码后字符串、二进制与键应支持零拷贝引用输入缓冲（`from_msgpack`）；`from_msgpack_owned` 接收自有缓冲且不复制输入缓冲本身。
+5. 编码输出保持对象成员顺序并具有确定性；`Text` 非法 UTF-8 返回 `InvalidUtf8`。
+
+**格式映射通用规则**
+
+1. 三种格式的完整值映射见 `docs/UPGRADE.md` §5.5；实现与文档必须一致。
+2. 无法表示的值必须返回明确错误，不得静默替换、丢弃或产生有损转换。
+3. 格式解析器对任意畸形输入不得 panic、越界或无限循环；截断、非法长度、超深嵌套等返回错误。
+4. 格式 API 性能与核心 FhBin 性能分开评估：默认构建虽包含格式依赖，但核心 FhBin/访问/构造指标不得因格式能力退化；JSON 与 MessagePack 优先支持零拷贝路径，并按阶段记录格式基准。
 
 ---
 
@@ -312,7 +356,7 @@
 ### 6.5 安全与平台要求
 
 1. 纯 Rust 安全实现，不引入内存池或需要调用方使用 `unsafe` 的公开 API。
-2. 对任意字节输入进行解码/查询均不得 panic、越界或无限循环。
+2. 对任意字节输入进行解码/查询/外部格式解析均不得 panic、越界或无限循环。
 3. 仅支持小端目标；大端目标应在编译期报错。
 4. 同一输入在同版本下输出与行为确定；不依赖随机种子影响结果。
 5. 公开 API 提供文档与示例；核心路径通过单元测试、边界测试与基准验证。
@@ -335,6 +379,10 @@
 | BR-10 | 解码后的 `Text`、`Bin` 与键零拷贝指向输入缓冲（未发生复制时）。 |
 | BR-11 | 嵌套深度超过 128 返回深度超限错误。 |
 | BR-12 | 同一文档的比较、访问与编码结果不受内部缓冲复用或历史编辑影响。 |
+| BR-13 | 外部格式解析的对象重复键返回 `DuplicateKey`；键类型/UTF-8 约束按各格式规则校验并报错。 |
+| BR-14 | 格式不支持的值组合必须显式报错：JSON/TOML 的 `Bin`、TOML 的 `Null`、JSON 非有限 `Dec`、MessagePack `ext` 与超范围整数、TOML 根非对象等。 |
+| BR-15 | JSON / TOML / MessagePack 输出确定；解析结果满足数据模型不变量（键唯一、深度 ≤ 128、单文档 ≤ 4 GiB）。 |
+| BR-16 | 默认构建包含三类格式支持；通过关闭默认 feature 排除格式依赖时不引入额外第三方依赖且不改变核心行为与性能；启用格式能力不改变 FhBin 编码结果。 |
 
 ---
 
@@ -351,8 +399,9 @@
 | AC-07 | 比较与数值 | 比较规则、浮点往返、整数边界与非有限值处理正确。 |
 | AC-08 | 性能 | 第 6 章各项性能指标达到达标线或说明偏差与原因；完成与主流高性能 MessagePack 库的对照基准并满足 6.3 目标或说明差距。 |
 | AC-09 | 内存与规模 | 大对象无显著复杂度退化；超过 4 GiB 或深度 128 的输入返回错误。 |
-| AC-10 | serde | 启用 feature 时 Serialize/Deserialize 往返正确；关闭时无额外依赖与性能影响。 |
-| AC-11 | 文档一致 | README、PRD 与实现能力一致；不支持项明确列出。 |
+| AC-10 | serde | 默认构建启用时 Serialize/Deserialize 往返正确；`default-features = false` 且不启用格式/serde feature 时无额外依赖与性能影响。 |
+| AC-11 | 文档一致 | README、PRD、DESIGN、UPGRADE 与实现能力一致；不支持项明确列出。 |
+| AC-12 | 格式支持 API | 默认构建包含 JSON/TOML/MessagePack 三类导入导出 API 且映射/错误/边界符合 FR-09；畸形输入不 panic；`--no-default-features` 下核心零第三方依赖且核心性能不退化；feature 矩阵测试通过。 |
 
 ---
 
@@ -366,8 +415,9 @@
 | D2 | FhBin 格式规范 | 字节布局、校验规则与版本演进（唯一事实源） |
 | D3 | 功能与属性测试 | 编解码往返、访问、编辑、比较、数值、鲁棒性 |
 | D4 | 模糊/畸形输入测试 | 任意字节与位翻转输入不 panic、不越界 |
-| D5 | 基准与基线 | 固定语料、可复现脚本、与主流高性能 MessagePack 库的对照基准与性能报告 |
-| D6 | 文档 | README、PRD、格式规范与变更记录 |
+| D5 | 基准与基线 | 固定语料、可复现脚本、核心与格式基准报告（含与主流高性能 MessagePack 库的对照） |
+| D6 | 文档 | README、PRD、DESIGN、UPGRADE、格式规范与变更记录 |
+| D7 | 格式支持 API | 默认构建启用的 JSON / TOML / MessagePack API、映射与错误规则、feature 矩阵与畸形输入测试 |
 
 ### 9.2 里程碑
 
@@ -379,6 +429,8 @@
 | M3 | 编辑与构造器 | 编辑语义、freeze、复用与吞吐达标 |
 | M4 | 数值、比较、可选 serde | 功能验收通过 |
 | M5 | 性能调优与基准门禁 | 第 6 章指标达成或偏差受控 |
+| M6 | JSON / TOML / MessagePack 格式 API | 默认构建包含三类格式 API 与依赖；导入导出、值映射与错误规则测试通过；`--no-default-features` 无格式依赖 |
+| M7 | 格式性能与加固 | JSON / MessagePack 零拷贝与格式基准完成；畸形输入与 feature 矩阵测试通过 |
 
 ---
 
@@ -391,6 +443,9 @@
 | 宽对象查找/去重复杂度退化 | 线性与索引/哈希路径分层，并通过基准验证 |
 | 多格式 serde 语义差异 | 明确 serde 为互操作路径，非性能路径；文档标注限制 |
 | 无 schema 数据缺少约束 | 提供结构校验接口与明确错误类型 |
+| 外部格式表达能力限制（TOML 无 Null/根必须表、JSON/TOML 无 Bin 等） | 明确映射规则与显式错误，禁止静默有损转换 |
+| 格式依赖进入默认构建增加依赖面/构建时间 | 格式模块隔离、支持 `default-features = false` 裁剪为核心零依赖，核心基准门禁检查 |
+| 多格式语义漂移 | 统一值映射表与共享测试集，文档与实现同步 |
 
 **已决问题**（详见 `docs/DESIGN.md` 第 12 章）
 
@@ -402,6 +457,7 @@
 
 1. 宽对象索引与键压缩的启用阈值需结合基准确定。
 2. 后续性能优化是否引入更激进的实现策略，需评估安全性与可维护性。
+3. JSON / TOML / MessagePack 支持 API 的首期依赖选型、零拷贝实现阶段与 TOML 日期映射等实施细节待评审确认（详见 `docs/UPGRADE.md` §13）。
 
 ---
 
@@ -413,6 +469,7 @@
 | `docs/PRD.md`（本文） | 产品需求、性能目标、行为摘要与验收标准 |
 | `docs/DESIGN.md` | 技术设计（数据结构、内存布局、FhBin 设计草案、API 形态、关键算法与已决问题） |
 | `docs/FHBIN_SPEC.md` | FhBin 字节布局、校验规则与版本演进（唯一事实源） |
+| `docs/UPGRADE.md` | JSON / TOML / MessagePack 格式支持升级方案与实施计划 |
 
 ---
 

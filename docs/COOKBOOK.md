@@ -140,3 +140,53 @@ match decode_with_limits(untrusted_bytes, limits) {
 - 文本格式（如 JSON）可能将 `Bin` 表示为数字数组或拒绝非 UTF-8 键/文本；非法 UTF-8 `Text` 序列化返回错误。
 - 非有限浮点在 JSON 中可能输出 `null` 等格式特定表示。
 - 反序列化对象重复键会被拒绝（`DuplicateKey`）。
+
+
+## 9. 外部格式互操作（JSON / TOML / MessagePack，默认启用）
+
+0.2.0 起默认构建启用 `formats`（包含 `json`、`toml`、`msgpack` 与 `serde`）；使用 `default-features = false` 可裁剪为纯核心。完整映射与限制见 [README.md](../README.md) 与 [docs/UPGRADE.md](UPGRADE.md)。
+
+```rust
+use fh_data::Doc;
+
+// JSON：借用解析零拷贝；转义内容写入内部 aux；owned 形式直接移动 String
+let src = r#"{"name":"sensor-7","readings":[1,2.5,true,null]}"#;
+let json_doc = Doc::from_json(src)?;
+assert!(json_doc.get_path("readings[1]").unwrap().is_dec());
+let compact = json_doc.to_json_string()?;       // 紧凑、确定性
+let owned = Doc::from_json_owned(compact)?;     // 不复制输入缓冲
+let mut out = Vec::new();
+json_doc.write_json(&mut out)?;                 // 流式写入
+
+// TOML：根必须为表；日期时间解析为规范化 RFC 3339 Text，反向按字符串写出
+let toml_doc = Doc::from_toml("title = \"demo\"\n[db]\nport = 5432\n")?;
+let toml_text = toml_doc.to_toml_string()?;
+
+// MessagePack：str/bin 严格区分；map 键仅 str/bin；from_msgpack 零拷贝
+let bytes = toml_doc.to_msgpack_vec()?;
+let mp = Doc::from_msgpack(&bytes)?;            // 借用 bytes
+let mp_owned = Doc::from_msgpack_owned(bytes)?; // 移动 Vec<u8>，不复制
+let mut sink = Vec::new();
+mp.write_msgpack(&mut sink)?;
+# Ok::<(), fh_data::Error>(())
+```
+
+格式差异与报错要点：
+
+| 值 / 场景 | JSON | TOML | MessagePack |
+|---|---|---|---|
+| `Null` | `null` | 写出 `UnsupportedValue` | `nil` |
+| `Bin` | 写出 `UnsupportedValue` | 写出 `UnsupportedValue` | `bin`（与 `Text` 不互转） |
+| 非有限 `Dec` | 写出 `UnsupportedValue` | `nan` / `inf` / `-inf` | `float64` 位型保留 |
+| 对象键 | 必须 UTF-8（非法键写出 `InvalidUtf8`） | 必须 UTF-8（非法键写出 `InvalidUtf8`） | `str`/`bin`；解码仅接受这两类键（其他 `InvalidKeyType`），写出合法 UTF-8 键为 `str`、否则 `bin` |
+| 数组内 `Object` | 普通数组 | 直接成员全为 `Object` 时输出 `[[表数组]]`；混合/嵌套不可表示返回 `UnsupportedValue` | `array` |
+| 根类型 | 任意值 | 必须为表（空文档为空 `Object`；非对象写出 `UnsupportedType`） | 任意值 |
+| 重复键 | `DuplicateKey` | `DuplicateKey` | `DuplicateKey`（按原始键字节） |
+| 深度 / 长度 | ≤128 / ≤4 GiB | ≤128 容器（根表计 1）/ ≤4 GiB | ≤128 / ≤4 GiB |
+
+补充事项：
+
+- JSON 严格 RFC 8259：拒绝注释、尾逗号、单引号、非有限字面量、前导零、未转义控制字符与尾随数据；整数超出 `i64` 返回 `ParseIntOverflow`，浮点溢出/下溢丢精度返回 `NumberOutOfRange`。
+- MessagePack 无符号整数 > `i64::MAX` 返回 `ValueOutOfRange`；`ext` 扩展类型返回 `UnsupportedType`；截断返回 `Truncated`，保留 tag `0xc1` 返回 `InvalidTag`。
+- TOML 大写日期/空格分隔等会按 RFC 3339 规范化（如 `1979-05-27 07:32:00Z` → `1979-05-27T07:32:00Z`）；反向输出为普通字符串，映射不可逆。
+- `write_json` / `write_msgpack` 先校验文档再写出（校验失败不会写入部分数据）；底层 `io::Write` 错误映射为 `InvalidOperation`。
