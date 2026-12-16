@@ -89,25 +89,28 @@ impl Store<'_> {
         buf.get(off..end)
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn get_index(&self, array_id: NodeId, index: usize) -> Option<NodeId> {
         let parent = *self.nodes.get(array_id as usize)?;
         if parent.tag != ValueTag::Array as u8 || index >= parent.data as u32 as usize {
             return None;
         }
         let nodes = self.nodes.as_slice();
-        let mut c = array_id.checked_add(1)?;
-        for _ in 0..index {
-            let cn = *nodes.get(c as usize)?;
-            let step = if cn.tag >= ValueTag::Array as u8 {
-                (cn.data >> 32) as u32
+        let mut c = (array_id as usize) + 1;
+        let mut remaining = index;
+        while remaining > 0 {
+            let cn = *nodes.get(c)?;
+            if cn.tag >= ValueTag::Array as u8 {
+                c = c.checked_add((cn.data >> 32) as usize)?;
             } else {
-                1
-            };
-            c = c.checked_add(step)?;
+                // `c < nodes.len()` was checked by `nodes.get(c)` above, so
+                // incrementing by one cannot overflow `usize`.
+                c += 1;
+            }
+            remaining -= 1;
         }
-        if (c as usize) < nodes.len() {
-            Some(c)
+        if c < nodes.len() {
+            Some(c as NodeId)
         } else {
             None
         }
@@ -620,7 +623,7 @@ pub struct NodeView<'d> {
 }
 
 impl<'d> NodeView<'d> {
-    #[inline]
+    #[inline(always)]
     pub(crate) fn unknown(store: &'d Store<'d>, id: NodeId) -> Self {
         NodeView {
             store,
@@ -835,7 +838,7 @@ impl<'d> NodeView<'d> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn get_index(&self, i: usize) -> Option<NodeView<'d>> {
         let id = self.store.get_index(self.id, i)?;
         Some(NodeView::unknown(self.store, id))

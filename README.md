@@ -126,20 +126,20 @@ back.write_msgpack(&mut mp_sink)?;
 
 | 指标 | 达标线 | 目标 | 实测（参考） |
 |---|---:|---:|---:|
-| FhBin 编码（典型文档） | ≥ 1.0 GB/s | ≥ 2.0 GB/s | **3.79 GB/s** |
-| FhBin 解码（典型文档） | ≥ 200 M nodes/s 且 ≥ 2.4 GB/s | ≥ 250 M nodes/s | **276.4 M nodes/s** |
-| 对象键查找（8 成员） | ≤ 25 ns | ≤ 12 ns | **9.3 ns** |
-| 大对象索引查找 | ≤ 80 ns | ≤ 40 ns | **8.22 ns** |
-| 顺序遍历 | ≥ 150 M nodes/s | 更高 | **8,018 M nodes/s** |
-| 子树跳过 | ≤ 10 ns | ≤ 5 ns | **0.283 ns** |
-| 标量取值 | ≤ 2 ns | ≤ 1 ns | **0.251 ns** |
-| 小数组随机访问（i ≤ 8） | ≤ 15 ns | ≤ 8 ns | **1.825 ns** |
-| 可变文档构造（典型小对象） | ≥ 10 M/s | ≥ 15 M/s | **16.0 M/s** |
-| 追加式构造（新建 / 复用） | ≥ 10 / ≥ 15 M/s | ≥ 15 / ≥ 25 M/s | **16.1 / 37.0 M/s** |
+| FhBin 编码（典型文档） | ≥ 1.0 GB/s | ≥ 2.0 GB/s | **3.48 GB/s** |
+| FhBin 解码（典型文档） | ≥ 200 M nodes/s 且 ≥ 2.4 GB/s | ≥ 250 M nodes/s | **268.7 M nodes/s** |
+| 对象键查找（8 成员） | ≤ 25 ns | ≤ 12 ns | **9.4 ns** |
+| 大对象索引查找 | ≤ 80 ns | ≤ 40 ns | **8.56 ns** |
+| 顺序遍历 | ≥ 150 M nodes/s | 更高 | **7,951 M nodes/s** |
+| 子树跳过 | ≤ 10 ns | ≤ 5 ns | **0.286 ns** |
+| 标量取值 | ≤ 2 ns | ≤ 1 ns | **0.261 ns** |
+| 小数组随机访问（i ≤ 8） | ≤ 15 ns | ≤ 8 ns | **1.604 ns** |
+| 可变文档构造（典型小对象） | ≥ 10 M/s | ≥ 15 M/s | **17.0 M/s** |
+| 追加式构造（新建 / 复用） | ≥ 10 / ≥ 15 M/s | ≥ 15 / ≥ 25 M/s | **17.4 / 36.3 M/s** |
 
 FhBin v2 将载荷明显压缩：MessagePack 其余语料载荷比中位 **1.004**（`deep_nested` 2.178→**1.093**、`numeric_dense` 1.068→**1.032**、`small_doc` 1.609→**1.217**）、重复键语料 **0.238×**（减少 76.2%）；EiData 对标载荷 `small` 0.769×、`config_1m` 0.887×、`large_*` 0.890×。
 
-与 MessagePack 对照结论（详见 `bench/results/latest.json` 与 [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)，基线取三实现最优值）：编码吞吐比中位 **1.341×**、解码吞吐比中位 **3.835×**；小文档编码/解码延迟分别快 **1.63× / 1.70×**；全部目标通过。相对 EiData 0.4.0 同进程对标：`strings_1m`/`wide_10k` 编解码 **1.17×/1.36×**、**1.15×/1.17×**，`small` 解码 **1.28×**（分配 2 次 / 328 B），`strings_1m` 解码分配 **288 KB**（较优化前 -28%），容器/大规模编码约 **1.26×~1.27×**，构造/遍历/访问均达到 ≥0.85× 目标（`docmut_eidata7_borrowed` 1.32×；仅 `ints_100k` 编码约 0.88× 为残余波动/小差距）。v2 详细设计与实际体积见 [docs/adr/0001-fhbin-v2-format.md](docs/adr/0001-fhbin-v2-format.md)。
+与 MessagePack 对照结论（详见 `bench/results/latest.json` 与 [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)，基线取三实现最优值）：编码吞吐比中位 **1.472×**、解码吞吐比中位 **3.831×**；小文档编码/解码延迟分别快 **1.59× / 1.85×**；全部目标通过。相对 EiData 0.4.0 同进程对标：`strings_1m`/`wide_10k` 编解码 **1.17×/1.36×**、**1.15×/1.17×**，`small` 解码 **1.28×**（分配 2 次 / 328 B），`strings_1m` 解码分配 **288 KB**（较优化前 -28%），容器/大规模编码约 **1.26×~1.27×**，构造/遍历/访问均达到 ≥0.85× 目标（`docmut_eidata7_borrowed` 1.32×；原残余项 `ints_100k` 编码与小数组访问已分别优化至 **1.209× / 1.042×**）。v2 详细设计与实际体积见 [docs/adr/0001-fhbin-v2-format.md](docs/adr/0001-fhbin-v2-format.md)。
 
 ## 测试与开发
 
@@ -161,7 +161,7 @@ python3 bench/run_eidata_compare_median.py 3 # 3 次完整 EiData 对标中位�
 python3 bench/check_regression.py            # 基准回归门禁（--skip-eidata 可跳过外部对标）
 ```
 
-CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建、feature 矩阵测试与已提交制品门禁；`.github/workflows/bench.yml` 在自托管 benchmark runner 上运行真实基准门禁；`.github/workflows/nightly.yml` 运行 Miri 与 `cargo-fuzz`（`fuzz/`，含 v2 种子语料 `fuzz/corpus/fhbin_decode/`）。
+CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建、文档构建、Rust 1.85 MSRV（库目标）检查、feature 矩阵测试与已提交制品门禁；`.github/workflows/bench.yml` 在自托管 benchmark runner 上运行真实基准门禁；`.github/workflows/nightly.yml` 运行 Miri（核心测试 + `format_matrix` 跨格式一致性测试）与 `cargo-fuzz`（`fuzz/` 含 `fhbin_decode` 与 `format_json`/`format_toml`/`format_msgpack` 目标及种子语料）。
 
 测试覆盖 AC-01～AC-12（核心库与格式支持 API）：FhBin 往返与确定性、畸形/截断/位翻转输入、零拷贝与分配预算、访问/路径/索引、编辑原子性与不变量、构造器/借出式写入/缓冲复用、比较/哈希/数值边界、深层与大规模、serde 往返、UTF-8 惰性语义。
 

@@ -415,3 +415,21 @@
 - `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`：通过。
 - `cargo bench`：PRD 6.2 全部达标线与目标通过；PRD 6.3 全部目标通过（编码中位 1.302×、解码 3.846×、small_doc 1.528×/1.710×、载荷比中位 1.004、重复键 0.238×）。
 - `python3 bench/run_eidata_compare_median.py 3` + `python3 bench/check_regression.py`：通过；残余 `ints_100k` 编码 0.881× 与小数组访问 0.906× 已记录为后续可选优化点。
+
+
+## 10. 0.2.0 发布后残余性能项优化（ints_100k 编码 / 小数组随机访问）
+
+在 0.2.0 发布后对两项既有 EiData 对标残余项做定向微调（均保持纯安全 Rust、输出字节不变）：
+
+1. **基线**（`bench/results/eidata_compare.json` 既有提交值与本次改动前 3-run median）：
+   - `ints_100k` FhBin 编码：既有比值 **0.881×**（fh 208.7 µs vs EiData 182.9 µs）；改动前同机复测 1.025×（fh 193.0 µs vs EiData 197.5 µs，存在机器波动）。
+   - 小数组随机访问（i≤8）：既有比值 **0.906×**（fh 1.783 ns vs EiData 1.522 ns）；改动前同机复测 0.902×（fh 1.735 ns vs EiData 1.565 ns）。
+2. **改动与归因**：
+   - `src/fhbin/encode.rs` 数组标量快速路径由逐子节点下标/边界循环改为 `src_nodes[crel..].iter().take(remaining)` 切片迭代，消除每次子节点的重复边界检查与 `rel` 算术；`should_use_dict` 在 `view.keys.is_empty()` 时直接返回，无键数组跳过对 10 万节点的字典采样扫描。
+   - `src/doc.rs` `Store::get_index` / `NodeView::get_index` 使用 `usize` 下标与 `#[inline(always)]`，标量节点步长分支避免 `checked_add`，容器子树跳转保留溢出检查（返回 `None` 不 panic）。
+   - 尝试过的负收益方案：整数写出改为 `extend_from_slice` 小数组（`ints_100k` 336 µs，显著退化）已回退；保留多次 `push` 实现。
+3. **改动后**（3-run median，`bench/results/eidata_compare.json` 与 `bench/results/latest.json`）：
+   - `ints_100k` 编码：**1.209×**（fh 161.6 µs vs EiData 195.3 µs）；解码维持 1.796×；FhBin 格式与 golden 向量不变，`tests/fhbin.rs`/`tests/golden.rs` 全通过。
+   - 小数组随机访问：EiData 比值 **1.042×**（fh 1.631 ns vs EiData 1.608 ns）；核心门禁 `small_array_random_access_ns` 1.825 → **1.604 ns**。
+   - PRD 6.2 / 6.3 回归门禁通过；核心 `encode 3.476 GB/s / decode 268.7 M nodes/s`（仍高于达标线与目标，受单机测量波动影响）。
+4. **复现**：`cargo bench`；`cargo bench --no-default-features --bench bench --bench msgpack_compare`；`python3 bench/run_eidata_compare_median.py 3`；`python3 bench/check_regression.py`。

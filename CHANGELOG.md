@@ -2,6 +2,34 @@
 
 All notable changes to `fh_data` are documented here.
 
+## Unreleased
+
+### Added
+
+- cargo-fuzz targets `format_json`, `format_toml`, `format_msgpack` with seed
+  corpora; nightly workflow builds and runs all four fuzz targets and runs the
+  cross-format `format_matrix` test under Miri.
+- `tests/format_matrix.rs`: cross-format roundtrips (JSON/TOML/MessagePack),
+  duplicate-key/depth/representability error consistency, scalar-root mapping,
+  feature dependency assertions, and TOML datetime text mapping regression.
+
+### Changed
+
+- MSRV CI job checks library targets (`cargo check --all-features --lib` and
+  `--no-default-features --lib`) on Rust 1.85; dev-dependencies such as
+  `zerompk` require a newer toolchain and are outside the library MSRV.
+
+### Performance
+
+- FhBin array scalar fast path iterates the node slice without per-child bounds
+  checks, and key-dictionary sampling exits immediately for keyless documents;
+  `ints_100k` encode ratio vs EiData improved to **1.209×** (3-run median:
+  fh 161.6 µs vs EiData 195.3 µs; previous committed baseline 0.881×).
+- `Store::get_index` / `NodeView::get_index` use inlined `usize` traversal with a
+  scalar-step fast path; core small-array random access improved from 1.825 ns
+  to **1.604 ns** (~12%), EiData ratio 0.906× → **1.042×** (3-run median:
+  fh 1.631 ns vs EiData 1.608 ns).
+
 ## 0.2.0 — 2026-12-16
 
 ### Added

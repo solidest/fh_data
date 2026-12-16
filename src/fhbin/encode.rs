@@ -65,7 +65,7 @@ fn fast_key_hash(bytes: &[u8]) -> u64 {
 /// Decides whether the key dictionary should be enabled for this range.
 fn should_use_dict(view: View<'_>, start: usize, end: usize) -> Result<bool> {
     let count = end - start;
-    if count < 128 {
+    if count < 128 || view.keys.is_empty() {
         return Ok(false);
     }
     let mut hashes = [0u64; 48];
@@ -623,18 +623,18 @@ fn encode_inner(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
                             }
                         }
                     } else {
-                        while remaining > 0 && crel < src_nodes.len() {
-                            let next_idx = start + crel;
-                            let child = src_nodes[crel];
+                        let tail = src_nodes.get(crel..).unwrap_or(&[]);
+                        let mut written = 0usize;
+                        for child in tail.iter().take(remaining as usize) {
                             let ctag = child.tag;
                             if ctag >= 6 {
                                 break;
                             }
-                            write_scalar_child!(view, child, ctag, next_idx, out);
-                            remaining -= 1;
-                            crel += 1;
-                            consumed_extra += 1;
+                            write_scalar_child!(view, *child, ctag, start + crel + written, out);
+                            written += 1;
                         }
+                        remaining -= written as u32;
+                        consumed_extra += written;
                     }
                     frames[sp - 1].remaining = remaining;
                     if remaining == 0 {
