@@ -568,7 +568,7 @@ impl Doc<'_> {
 - **MessagePack**：自有解码/编码器，覆盖全部标准 tag；`from_msgpack` 用借出式 `str_borrowed`/`bytes_borrowed`/`key_borrowed` 零拷贝引用输入；`from_msgpack_owned` 将 `Vec<u8>` 移入 `Store.owned`（偏移不变，无复制）；`map` 键严格限定 `str`/`bin` 并校验 UTF-8，重复键由解析后 `validate_object_keys_unique` 统一判定；输出校验后流式写入，整数最短 tag、`Dec` 固定 `f64` 位型；对象键按 UTF-8 合法性编码为 `str` 或 `bin`。
 - **TOML**：解析使用 `toml` 0.8（`preserve_order` 保持表顺序、`unbounded` 解除其 80 层默认递归限制）；自有词法深度预扫描按 128 容器精确校验数组/内联表/点号键/表头并跳过字符串与注释，深度 >16 时在专用 16 MiB 栈线程中解析以避免小栈溢出；解析结果经 `DocBuilder` 转为 owned `Doc`（日期时间 `Datetime::to_string()` → 规范化 RFC 3339 `Text`）；写出由自有确定性写出器完成（标量在前、嵌套表/表数组在后，裸键/引号键与转义，表数组 `[[...]]`，混合数组对象报 `UnsupportedValue`）。
 - **测试与基准**：`tests/format_json.rs`、`tests/format_toml.rs`、`tests/format_msgpack.rs`、`tests/format_fuzz.rs` 覆盖往返、映射边界、严格语法、重复键、深度 128/129、零拷贝指针归属、owned 无复制、截断/位翻转/随机字节；`benches/formats_bench.rs` 为独立固定语料格式基准（结果 `bench/results/formats_latest.json`、报告 `docs/FORMAT_BENCHMARK_REPORT.md`）。
-- **发布版本与 MSRV**：0.2.0；`rust-version = "1.85"`（受 `rmp-serde`/`rmpv` 1.85 MSRV 与核心 `const` 数值转位 API 1.83 约束，高于 `serde_json` 1.71 / `toml` 1.66）。
+- **发布版本与 MSRV**：0.2.0；`rust-version = "1.85"`（受 `rmp-serde`/`rmpv` 1.85 MSRV 与核心 `const` 数值转位 API 1.83 约束，高于 `serde_json` 1.71 / `toml` 1.66；适用于库及正常依赖，dev-dependencies 如 `zerompk` 需更新工具链）。
 
 ## 6. 关键算法
 
