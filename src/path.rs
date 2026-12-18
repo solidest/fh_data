@@ -121,6 +121,12 @@ fn escapes_valid(seg: &[u8]) -> bool {
             }
             match seg[i + 1] {
                 b'0' | b'1' => i += 2,
+                b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
+                    if i + 2 >= seg.len() || hex_digit(seg[i + 2]).is_none() {
+                        return false;
+                    }
+                    i += 3;
+                }
                 _ => return false,
             }
         } else {
@@ -139,11 +145,26 @@ fn key_matches_unescaped(key: &[u8], seg: &[u8]) -> bool {
                 return false;
             }
             let ch = match seg[si + 1] {
-                b'0' => b'~',
-                b'1' => b'/',
+                b'0' => {
+                    si += 2;
+                    b'~'
+                }
+                b'1' => {
+                    si += 2;
+                    b'/'
+                }
+                h @ (b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F') => {
+                    let Some(l) = seg.get(si + 2).copied() else {
+                        return false;
+                    };
+                    let (Some(hi), Some(lo)) = (hex_digit(h), hex_digit(l)) else {
+                        return false;
+                    };
+                    si += 3;
+                    (hi << 4) | lo
+                }
                 _ => return false,
             };
-            si += 2;
             ch
         } else {
             let ch = seg[si];
@@ -156,6 +177,16 @@ fn key_matches_unescaped(key: &[u8], seg: &[u8]) -> bool {
         ki += 1;
     }
     ki == key.len()
+}
+
+#[inline]
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn find_key_unescaped(view: &View<'_>, object_id: NodeId, seg: &[u8]) -> Option<NodeId> {

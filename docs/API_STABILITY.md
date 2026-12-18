@@ -58,7 +58,12 @@
 - **Feature 行为变更（记录于 CHANGELOG/ADR 0004）**：`json`/`toml`/`msgpack`/`formats` 不再传递启用 `serde`；新增可选 `schema` feature；库可选依赖仅 `serde`/`toml_edit`。`serde` 用户需显式启用 `features = ["serde"]`。
 - 公共 API 快照已随 0.4.0 重新生成，详见 `api/fh_data.api`、`docs/REFACTOR_REPORT.md` 与 `CHANGELOG.md`；`docs/CANONICAL.md` 冻结规范化字节规范 v1。
 
-## 5. 变更检查清单
+## 5. 0.4.1 公共 API 变更（评审修复补丁）
+
+- 新增 `SourceMap::source_len()`（只读源码长度）。
+- 行为修复（无签名变更）：非 UTF-8 键 pointer 使用无损 `~xx` 编码；`PathStack` 相等只比较有效段；`SourceMap::line_col` 越界/非字符边界返回 `None`；`DocMemory::to_decode_limits` 计入宽对象 scratch 预算；`DocCursor::skip_children` 对标量 no-op；`Schema` 嵌套默认递归与 JSON Schema 输出合法化；宽对象 diff/merge 消除 O(m²)。公共 API 快照同步更新。
+
+## 6. 变更检查清单
 
 - [ ] `python3 scripts/api_snapshot.py --update` 更新 `api/fh_data.api`
 - [ ] `python3 scripts/api_snapshot.py` 通过

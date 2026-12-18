@@ -290,6 +290,11 @@ def check_refactor(current: dict, baseline: dict, failures: list[str]) -> None:
         failures.append(
             "refactor gate: streaming hash must allocate 0 bytes and match one-shot"
         )
+    wo = current.get("wide_objects", {})
+    if wo.get("pass") is not True or wo.get("diff_entries") != 2:
+        failures.append("refactor gate: wide object diff/merge check failed")
+    if wo.get("merge_conflicts", 0) < 2000:
+        failures.append("refactor gate: wide object merge conflicts incomplete")
     sa = current.get("streaming_access", {})
     if (
         sa.get("walk_allocations") != 0
@@ -318,6 +323,8 @@ def check_refactor(current: dict, baseline: dict, failures: list[str]) -> None:
         ("diff_patch", "patch_docs_per_sec"),
         ("stable_hash_streaming", "throughput_gb_s"),
         ("streaming_access", "walk_nodes_per_sec"),
+        ("wide_objects", "diff_entries_per_sec"),
+        ("wide_objects", "merge_objects_per_sec"),
     ]:
         cur_v = current.get(path, {}).get(current_field)
         base_v = baseline.get(path, {}).get(current_field)
@@ -354,6 +361,12 @@ def print_refactor_summary(data: dict) -> None:
         f"stream_alloc={hs.get('stream_allocations')} "
         f"one_shot_alloc={hs.get('one_shot_allocations')} "
         f"match={hs.get('digest_matches_one_shot')}"
+    )
+    wo = data.get("wide_objects", {})
+    print(
+        f"  wide_objects: members={wo.get('members')} entries={wo.get('diff_entries')} "
+        f"diff={wo.get('diff_entries_per_sec')}/s merge={wo.get('merge_objects_per_sec')} objs/s "
+        f"conflicts={wo.get('merge_conflicts')} pass={wo.get('pass')}"
     )
     print(
         f"  streaming: {sa.get('node_count')} nodes "

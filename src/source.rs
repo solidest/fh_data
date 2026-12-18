@@ -61,6 +61,8 @@ pub struct SourceMap {
     /// Byte offsets of UTF-8 continuation bytes (sorted), used to compute
     /// Unicode scalar columns without retaining the source text.
     continuation_bytes: Vec<u32>,
+    /// Total source length in bytes (offsets beyond it are invalid).
+    source_len: u32,
 }
 
 impl SourceMap {
@@ -70,6 +72,7 @@ impl SourceMap {
             spans: Vec::new(),
             line_starts: Vec::new(),
             continuation_bytes: Vec::new(),
+            source_len: 0,
         }
     }
 
@@ -78,6 +81,7 @@ impl SourceMap {
         mut spans: Vec<(u32, u32, u32)>,
         line_starts: Vec<u32>,
         continuation_bytes: Vec<u32>,
+        source_len: u32,
     ) -> Self {
         spans.sort_unstable_by_key(|&(id, _, _)| id);
         spans.dedup_by_key(|&mut (id, _, _)| id);
@@ -85,7 +89,14 @@ impl SourceMap {
             spans,
             line_starts,
             continuation_bytes,
+            source_len,
         }
+    }
+
+    /// Total source length in bytes.
+    #[inline]
+    pub fn source_len(&self) -> usize {
+        self.source_len as usize
     }
 
     #[inline]
@@ -144,13 +155,20 @@ impl SourceMap {
     }
 
     /// Maps a byte offset to a one-based line/column (Unicode scalar column).
+    ///
+    /// Returns `None` when the map is empty, `byte_offset > source_len()`, or
+    /// `byte_offset` points at a UTF-8 continuation byte (i.e. inside a
+    /// multi-byte scalar rather than at a character boundary).
     pub fn line_col(&self, byte_offset: usize) -> Option<LineCol> {
         let (line, column) = self.line_col_u32(u32::try_from(byte_offset).ok()?)?;
         Some(LineCol { line, column })
     }
 
     fn line_col_u32(&self, byte_offset: u32) -> Option<(u32, u32)> {
-        if self.line_starts.is_empty() {
+        if self.line_starts.is_empty() || byte_offset > self.source_len {
+            return None;
+        }
+        if self.continuation_bytes.binary_search(&byte_offset).is_ok() {
             return None;
         }
         let line_idx = self.line_starts.partition_point(|&s| s <= byte_offset);
@@ -178,6 +196,7 @@ pub(crate) struct SourceMapBuilder {
     spans: Vec<(u32, u32, u32)>,
     line_starts: Vec<u32>,
     continuation_bytes: Vec<u32>,
+    source_len: u32,
 }
 
 #[cfg(any(feature = "json", feature = "toml"))]
@@ -198,6 +217,7 @@ impl SourceMapBuilder {
             spans: Vec::with_capacity(bytes.len() / 16 + 1),
             line_starts,
             continuation_bytes,
+            source_len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
         }
     }
 
@@ -211,6 +231,11 @@ impl SourceMapBuilder {
     }
 
     pub(crate) fn finish(self) -> SourceMap {
-        SourceMap::from_parts(self.spans, self.line_starts, self.continuation_bytes)
+        SourceMap::from_parts(
+            self.spans,
+            self.line_starts,
+            self.continuation_bytes,
+            self.source_len,
+        )
     }
 }

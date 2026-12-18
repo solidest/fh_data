@@ -83,6 +83,17 @@
 
 二进制格式（FhBin / MessagePack）没有文本行列信息；其 `Error::position()` 保持字节偏移语义，可配合 `Doc::path_of`/`Doc::diagnose_error` 得到节点路径与值类型，但不产生 `SourceMap` 行列。
 
+### JSON Pointer 键编码（0.4.1）
+
+`PathStack`、`Diagnostic`、`Diff`、`Conflict` 与 `patch` 生成/解析的 RFC 6901 风格 pointer 对任意原始键字节无损编码：
+
+- 合法 UTF-8 键保持标准 `~0`（`~`）/`~1`（`/`）转义与原始 Unicode 字节；
+- 非 UTF-8 键的每个非法字节（均 ≥ 0x80）编码为 `~xx`（小写两位十六进制），例如键 `[0xff, b'/', b'~', 0x80]` → `/~ff~1~0~80`；
+- 因为标准转义下字面 `~` 始终写成 `~0`，`~8x`..`~fx` 不会与合法 UTF-8 键冲突；解析器对 `~0`/`~1`/`~xx` 之外或非法十六进制转义返回 `InvalidPath`（`Doc::pointer` 返回 `None`）。
+- `SourceMap::line_col` 对超出 `source_len()` 的偏移或落在多字节 UTF-8 续字节上的偏移返回 `None`（列按 Unicode 标量计数，仅接受字符边界；`source_len()` 自身可作为 EOF 边界查询）。
+- `Schema::to_json_schema` 输出始终是合法 JSON：非有限 `Dec`（枚举值与边界）以确定字符串 `"NaN"`/`"inf"`/`"-inf"` 表示（不再是 `null` 或非法 JSON 字面量）；属性键与任意字节文本使用 `~0`/`~xx` 无损编码。
+- `DocMemory::to_decode_limits` 在 `key_count > 32` 时将宽对象校验 scratch 最坏预算 `(key_count + key_count/2) × 8` 字节计入 `max_alloc_bytes`，使派生限制可解码源文档本身。
+
 ## 位置与辅助字段约定
 
 - `pos` 对解码错误通常为输入字节偏移；对编辑/访问错误多为节点下标或容器下标；`Error::simple` 使用 `u32::MAX` 哨兵，`Error::position()` 返回 `None`。

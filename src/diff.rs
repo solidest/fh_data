@@ -6,6 +6,7 @@ use crate::doc::{Doc, NodeView};
 use crate::error::{Error, ErrorCode, Result};
 use crate::node::ValueTag;
 use crate::value::Value;
+use core::cmp::Ordering;
 use core::fmt;
 
 fn dec_eq(a: f64, b: f64) -> bool {
@@ -51,19 +52,31 @@ pub(crate) fn value_eq(a: &Value, b: &Value) -> bool {
             x.len() == y.len() && x.iter().zip(y).all(|(a, b)| value_eq(a, b))
         }
         (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len()
-                && x.iter().all(|(kx, vx)| {
+            if x.len() != y.len() {
+                return false;
+            }
+            if x.len() <= 32 {
+                x.iter().all(|(kx, vx)| {
                     y.iter()
                         .find(|(ky, _)| ky == kx)
                         .map(|(_, vy)| value_eq(vx, vy))
                         .unwrap_or(false)
                 })
+            } else {
+                let mut xs: Vec<&(Vec<u8>, Value)> = x.iter().collect();
+                let mut ys: Vec<&(Vec<u8>, Value)> = y.iter().collect();
+                xs.sort_by(|a, b| a.0.cmp(&b.0));
+                ys.sort_by(|a, b| a.0.cmp(&b.0));
+                xs.iter()
+                    .zip(ys.iter())
+                    .all(|(a, b)| a.0 == b.0 && value_eq(&a.1, &b.1))
+            }
         }
         _ => false,
     }
 }
 
-fn node_eq(a: NodeView<'_>, b: NodeView<'_>) -> bool {
+fn node_eq<'a, 'b>(a: NodeView<'a>, b: NodeView<'b>) -> bool {
     if a.tag() != b.tag() {
         return false;
     }
@@ -88,13 +101,23 @@ fn node_eq(a: NodeView<'_>, b: NodeView<'_>) -> bool {
             if a.len() != b.len() {
                 return false;
             }
-            for (key, av) in a.entries() {
-                match b.get_key(key) {
-                    Some(bv) if node_eq(av, bv) => {}
-                    _ => return false,
+            if a.len() <= 32 {
+                for (key, av) in a.entries() {
+                    match b.get_key(key) {
+                        Some(bv) if node_eq(av, bv) => {}
+                        _ => return false,
+                    }
                 }
+                true
+            } else {
+                let mut ae: Vec<(&[u8], NodeView<'a>)> = a.entries().collect();
+                let mut be: Vec<(&[u8], NodeView<'b>)> = b.entries().collect();
+                ae.sort_by(|x, y| x.0.cmp(y.0));
+                be.sort_by(|x, y| x.0.cmp(y.0));
+                ae.iter()
+                    .zip(be.iter())
+                    .all(|((ak, av), (bk, bv))| ak == bk && node_eq(*av, *bv))
             }
-            true
         }
     }
 }
@@ -251,9 +274,9 @@ impl fmt::Display for Diff {
     }
 }
 
-fn diff_nodes(
-    old: Option<NodeView<'_>>,
-    new: Option<NodeView<'_>>,
+fn diff_nodes<'o, 'n>(
+    old: Option<NodeView<'o>>,
+    new: Option<NodeView<'n>>,
     path: &mut Vec<OwnedSeg>,
     entries: &mut Vec<DiffEntry>,
 ) {
@@ -272,24 +295,70 @@ fn diff_nodes(
         }),
         (Some(o), Some(n)) => {
             if o.tag() == ValueTag::Object && n.tag() == ValueTag::Object {
-                let mut keys: Vec<Vec<u8>> = Vec::new();
-                for (k, _) in o.entries() {
-                    if !keys.iter().any(|x| x == k) {
-                        keys.push(k.to_vec());
+                if o.len() <= 32 && n.len() <= 32 {
+                    let mut keys: Vec<Vec<u8>> = Vec::new();
+                    for (k, _) in o.entries() {
+                        if !keys.iter().any(|x| x == k) {
+                            keys.push(k.to_vec());
+                        }
                     }
-                }
-                for (k, _) in n.entries() {
-                    if !keys.iter().any(|x| x == k) {
-                        keys.push(k.to_vec());
+                    for (k, _) in n.entries() {
+                        if !keys.iter().any(|x| x == k) {
+                            keys.push(k.to_vec());
+                        }
                     }
-                }
-                keys.sort_unstable();
-                for key in keys {
-                    let ov = o.get_key(&key);
-                    let nv = n.get_key(&key);
-                    push_key(path, &key);
-                    diff_nodes(ov, nv, path, entries);
-                    path.pop();
+                    keys.sort_unstable();
+                    for key in keys {
+                        let ov = o.get_key(&key);
+                        let nv = n.get_key(&key);
+                        push_key(path, &key);
+                        diff_nodes(ov, nv, path, entries);
+                        path.pop();
+                    }
+                } else {
+                    // Wide objects: sort member entries and merge-join in
+                    // O(m log m) instead of O(m²) key lookups.
+                    let mut oe: Vec<(&[u8], NodeView<'o>)> = o.entries().collect();
+                    let mut ne: Vec<(&[u8], NodeView<'n>)> = n.entries().collect();
+                    oe.sort_by(|x, y| x.0.cmp(y.0));
+                    ne.sort_by(|x, y| x.0.cmp(y.0));
+                    oe.dedup_by(|x, y| x.0 == y.0);
+                    ne.dedup_by(|x, y| x.0 == y.0);
+                    let mut i = 0usize;
+                    let mut j = 0usize;
+                    while i < oe.len() || j < ne.len() {
+                        let ord = match (oe.get(i), ne.get(j)) {
+                            (None, None) => break,
+                            (None, Some(_)) => Ordering::Greater,
+                            (Some(_), None) => Ordering::Less,
+                            (Some((ok, _)), Some((nk, _))) => ok.cmp(nk),
+                        };
+                        match ord {
+                            Ordering::Less => {
+                                let (k, ov) = oe[i];
+                                push_key(path, k);
+                                diff_nodes(Some(ov), None, path, entries);
+                                path.pop();
+                                i += 1;
+                            }
+                            Ordering::Greater => {
+                                let (k, nv) = ne[j];
+                                push_key(path, k);
+                                diff_nodes(None, Some(nv), path, entries);
+                                path.pop();
+                                j += 1;
+                            }
+                            Ordering::Equal => {
+                                let (ok, ov) = oe[i];
+                                let (_, nv) = ne[j];
+                                push_key(path, ok);
+                                diff_nodes(Some(ov), Some(nv), path, entries);
+                                path.pop();
+                                i += 1;
+                                j += 1;
+                            }
+                        }
+                    }
                 }
             } else if o.tag() == ValueTag::Array && n.tag() == ValueTag::Array {
                 let old_len = o.len();
@@ -398,11 +467,28 @@ fn parse_pointer(pointer: &str) -> Result<Vec<Vec<u8>>> {
         while i < bytes.len() {
             if bytes[i] == b'~' {
                 match bytes.get(i + 1) {
-                    Some(b'0') => out.push(b'~'),
-                    Some(b'1') => out.push(b'/'),
+                    Some(b'0') => {
+                        out.push(b'~');
+                        i += 2;
+                    }
+                    Some(b'1') => {
+                        out.push(b'/');
+                        i += 2;
+                    }
+                    Some(&h @ (b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F')) => {
+                        let Some(lo) = bytes
+                            .get(i + 2)
+                            .copied()
+                            .and_then(crate::diag_path::hex_digit)
+                        else {
+                            return Err(Error::simple(ErrorCode::InvalidPath));
+                        };
+                        let hi = crate::diag_path::hex_digit(h).unwrap_or(0);
+                        out.push((hi << 4) | lo);
+                        i += 3;
+                    }
                     _ => return Err(Error::simple(ErrorCode::InvalidPath)),
                 }
-                i += 2;
             } else {
                 out.push(bytes[i]);
                 i += 1;

@@ -1,11 +1,16 @@
 //! Zero-allocation structured diagnostics built on `Error`, document traversal
 //! and optional `SourceMap` line/column information.
 
+use crate::diag_path::{escaped_key_len, valid_utf8_char_len, visit_escaped_key};
 use crate::doc::{Doc, NodeView};
 use crate::error::{Error, ErrorCode};
 use crate::node::{NodeId, ValueTag};
 use crate::source::{LineCol, SourceMap};
 use core::fmt;
+
+fn b_to_hex(n: u8) -> char {
+    char::from(b"0123456789abcdef"[n as usize])
+}
 
 /// One segment of a document path (object key bytes or array index).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,11 +21,19 @@ pub enum PathSegment<'a> {
 
 /// Fixed-capacity path stack (max nesting depth 128), borrowing keys from a
 /// document. No heap allocation is performed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PathStack<'a> {
     segments: [PathSegment<'a>; 128],
     len: u8,
 }
+
+impl PartialEq for PathStack<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for PathStack<'_> {}
 
 impl<'a> PathStack<'a> {
     pub const fn new() -> Self {
@@ -76,13 +89,18 @@ impl<'a> PathStack<'a> {
             return None;
         }
         self.len -= 1;
-        Some(self.segments[self.len as usize])
+        let seg = self.segments[self.len as usize];
+        self.segments[self.len as usize] = PathSegment::Index(0);
+        Some(seg)
     }
 
     /// Writes an RFC 6901 JSON Pointer into `out`, returning its byte length.
-    /// Returns `None` when the buffer is too small.
+    /// Returns `None` when the buffer is too small. Valid UTF-8 keys use
+    /// standard `~0`/`~1` escaping; invalid UTF-8 key bytes are encoded
+    /// losslessly as `~xx` (lowercase hex).
     pub fn write_pointer(&self, out: &mut [u8]) -> Option<usize> {
         let mut pos = 0usize;
+        let mut failed = false;
         for seg in self.as_slice() {
             if pos >= out.len() {
                 return None;
@@ -91,28 +109,18 @@ impl<'a> PathStack<'a> {
             pos += 1;
             match seg {
                 PathSegment::Key(key) => {
-                    for &b in *key {
-                        if b == b'~' {
-                            if pos + 2 > out.len() {
-                                return None;
-                            }
-                            out[pos] = b'~';
-                            out[pos + 1] = b'0';
-                            pos += 2;
-                        } else if b == b'/' {
-                            if pos + 2 > out.len() {
-                                return None;
-                            }
-                            out[pos] = b'~';
-                            out[pos + 1] = b'1';
-                            pos += 2;
-                        } else {
+                    visit_escaped_key(key, |b| {
+                        if !failed {
                             if pos >= out.len() {
-                                return None;
+                                failed = true;
+                            } else {
+                                out[pos] = b;
+                                pos += 1;
                             }
-                            out[pos] = b;
-                            pos += 1;
                         }
+                    });
+                    if failed {
+                        return None;
                     }
                 }
                 PathSegment::Index(i) => {
@@ -153,11 +161,7 @@ impl<'a> PathStack<'a> {
         for seg in self.as_slice() {
             len += 1;
             match seg {
-                PathSegment::Key(key) => {
-                    for &b in *key {
-                        len += if b == b'~' || b == b'/' { 2 } else { 1 };
-                    }
-                }
+                PathSegment::Key(key) => len += escaped_key_len(key),
                 PathSegment::Index(i) => {
                     len += if *i == 0 {
                         1
@@ -170,12 +174,13 @@ impl<'a> PathStack<'a> {
         len
     }
 
-    /// Allocates an RFC 6901 JSON Pointer string (raw key bytes).
+    /// Allocates an RFC 6901 JSON Pointer string (lossless key encoding; see
+    /// [`write_pointer`](Self::write_pointer)).
     pub fn to_pointer_string(&self) -> String {
         let mut bytes = vec![0u8; self.pointer_len()];
         let n = self.write_pointer(&mut bytes).unwrap_or(0);
         bytes.truncate(n);
-        String::from_utf8_lossy(&bytes).into_owned()
+        String::from_utf8(bytes).unwrap_or_default()
     }
 }
 
@@ -281,18 +286,42 @@ impl fmt::Display for Diagnostic<'_> {
             for seg in self.path.as_slice() {
                 f.write_str("/")?;
                 match seg {
-                    PathSegment::Key(key) => match core::str::from_utf8(key) {
-                        Ok(k) => {
-                            for ch in k.chars() {
-                                match ch {
-                                    '~' => f.write_str("~0")?,
-                                    '/' => f.write_str("~1")?,
-                                    c => write!(f, "{c}")?,
+                    PathSegment::Key(key) => {
+                        let mut i = 0usize;
+                        let mut tmp = [0u8; 8];
+                        let mut fill = 0usize;
+                        let flush = |f: &mut fmt::Formatter<'_>,
+                                     tmp: &mut [u8; 8],
+                                     fill: &mut usize|
+                         -> fmt::Result {
+                            if *fill > 0 {
+                                let s = core::str::from_utf8(&tmp[..*fill]).unwrap_or("");
+                                f.write_str(s)?;
+                                *fill = 0;
+                            }
+                            Ok(())
+                        };
+                        while i < key.len() {
+                            let b = key[i];
+                            if b == b'~' || b == b'/' {
+                                flush(f, &mut tmp, &mut fill)?;
+                                f.write_str(if b == b'~' { "~0" } else { "~1" })?;
+                                i += 1;
+                            } else if let Some(n) = valid_utf8_char_len(key, i) {
+                                if fill + n > tmp.len() {
+                                    flush(f, &mut tmp, &mut fill)?;
                                 }
+                                tmp[fill..fill + n].copy_from_slice(&key[i..i + n]);
+                                fill += n;
+                                i += n;
+                            } else {
+                                flush(f, &mut tmp, &mut fill)?;
+                                write!(f, "~{}{}", b_to_hex(b >> 4), b_to_hex(b & 0x0f))?;
+                                i += 1;
                             }
                         }
-                        Err(_) => f.write_str("?")?,
-                    },
+                        flush(f, &mut tmp, &mut fill)?;
+                    }
                     PathSegment::Index(i) => write!(f, "{i}")?,
                 }
             }

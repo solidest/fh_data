@@ -323,6 +323,78 @@ fn main() {
         enters
     });
 
+    // Wide object diff/merge (2000 members; guards against O(m²) regressions).
+    let wide_n = 2000usize;
+    let mk_wide = |reverse: bool, mode: u8| {
+        let mut b = DocBuilder::new();
+        b.begin_object().unwrap();
+        for i in 0..wide_n {
+            let idx = if reverse { wide_n - 1 - i } else { i };
+            b.key(format!("k{idx:04}").as_bytes()).unwrap();
+            let value = match mode {
+                1 if idx == 10 || idx == 1999 => idx as i64 + 10000,
+                2 => idx as i64 + 1,
+                _ => idx as i64,
+            };
+            b.int(value).unwrap();
+        }
+        if mode == 2 {
+            b.key(b"new_key").unwrap();
+            b.int(7).unwrap();
+        }
+        b.end_object().unwrap();
+        b.finish().unwrap()
+    };
+    let wide_old = mk_wide(false, 0);
+    let wide_new = mk_wide(true, 1);
+    let wide_overlay = mk_wide(true, 2);
+    let (wide_diff, wide_diff_allocs, _) = measured(|| diff(&wide_old, &wide_new));
+    let wide_diff_entries = wide_diff.len();
+    let wide_diff_ns = bench_ns_per_op(
+        || {
+            let d = diff(&wide_old, &wide_new);
+            black_box(d.len());
+        },
+        3,
+        7,
+    );
+    let wide_diff_roundtrip = wide_diff.apply(&wide_old).unwrap() == wide_new;
+    let wide_inputs = [
+        MergeInput {
+            id: "wide_old",
+            doc: &wide_old,
+            source_map: None,
+        },
+        MergeInput {
+            id: "wide_overlay",
+            doc: &wide_overlay,
+            source_map: None,
+        },
+    ];
+    let (wide_merged, wide_merge_allocs, _) = measured(|| merge_with_origin(&wide_inputs).unwrap());
+    let wide_merge_ns = bench_ns_per_op(
+        || {
+            let r = merge_with_origin(&wide_inputs).unwrap();
+            black_box(r.doc.node_count());
+        },
+        2,
+        7,
+    );
+    let wide_first_key = wide_merged.doc.root().entries().next().unwrap().0.to_vec();
+    let wide_last_key = wide_merged.doc.root().entries().last().unwrap().0.to_vec();
+    let wide_order_ok = wide_first_key == b"k0000" && wide_last_key == b"new_key";
+    let wide_origin_ok = wide_merged
+        .origins
+        .origin_by_path(&wide_merged.doc, "k1000")
+        .map(|o| o.doc_id == "wide_overlay")
+        .unwrap_or(false);
+    let wide_checks = wide_diff_entries == 2
+        && wide_diff_roundtrip
+        && wide_order_ok
+        && wide_origin_ok
+        && wide_merged.conflicts.len() == wide_n
+        && wide_merged.doc.root().len() == wide_n + 1;
+
     let source_checks =
         json_spans == json_doc && toml_spans == toml_doc && json_doc > 0 && toml_doc > 0;
     let stream_checks = hash_matches
@@ -407,11 +479,29 @@ fn main() {
                 "max_alloc_bytes": memory.to_decode_limits().max_alloc_bytes,
             },
         },
-        "pass": source_checks && stream_checks,
+        "wide_objects": {
+            "members": wide_n,
+            "diff_entries": wide_diff_entries,
+            "diff_allocations": wide_diff_allocs,
+            "diff_ns": round3(wide_diff_ns),
+            "diff_entries_per_sec": round3(wide_n as f64 * 1e9 / wide_diff_ns),
+            "merge_allocations": wide_merge_allocs,
+            "merge_ns": round3(wide_merge_ns),
+            "merge_objects_per_sec": round3(1e9 / wide_merge_ns),
+            "merge_conflicts": wide_merged.conflicts.len(),
+            "diff_roundtrip_equal": wide_diff_roundtrip,
+            "merge_order_preserved": wide_order_ok,
+            "merge_origin_ok": wide_origin_ok,
+            "pass": wide_checks,
+        },
+        "pass": source_checks && stream_checks && wide_checks,
     });
 
     let path = "bench/results/refactor_latest.json";
     let _ = std::fs::create_dir_all("bench/results");
     std::fs::write(path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
-    println!("{path} written; pass={}", source_checks && stream_checks);
+    println!(
+        "{path} written; pass={}",
+        source_checks && stream_checks && wide_checks
+    );
 }

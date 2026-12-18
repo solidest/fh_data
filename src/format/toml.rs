@@ -113,6 +113,7 @@ fn parse_toml_owned<const TRACK: bool>(
         limits,
         limited,
         Some(0..src.len()),
+        None,
         &mut map,
         TRACK,
     )?;
@@ -503,6 +504,59 @@ fn record_toml_span(
     }
 }
 
+type TomlSpan = core::ops::Range<usize>;
+
+#[inline]
+fn non_empty_span(span: Option<TomlSpan>) -> Option<TomlSpan> {
+    span.filter(|r| r.start < r.end)
+}
+
+#[inline]
+fn extend_span(acc: &mut Option<TomlSpan>, span: Option<TomlSpan>) {
+    if let Some(r) = non_empty_span(span) {
+        match acc {
+            Some(cur) => {
+                if r.start < cur.start {
+                    cur.start = r.start;
+                }
+                if r.end > cur.end {
+                    cur.end = r.end;
+                }
+            }
+            None => *acc = Some(r),
+        }
+    }
+}
+
+/// Synthesizes a covering range for implicit/dotted-key tables whose own
+/// spans are absent, using member key/value spans recursively.
+fn toml_table_range(table: &toml_edit::Table) -> Option<TomlSpan> {
+    let mut range: Option<TomlSpan> = None;
+    extend_span(&mut range, table.span());
+    for (key, item) in table.iter() {
+        if let Some((k, _)) = table.get_key_value(key) {
+            extend_span(&mut range, k.span());
+        }
+        extend_span(&mut range, toml_item_range(item));
+    }
+    range
+}
+
+fn toml_item_range(item: &toml_edit::Item) -> Option<TomlSpan> {
+    match item {
+        toml_edit::Item::None => None,
+        toml_edit::Item::Value(v) => v.span(),
+        toml_edit::Item::Table(t) => toml_table_range(t),
+        toml_edit::Item::ArrayOfTables(aot) => {
+            let mut range = aot.span();
+            for table in aot.iter() {
+                extend_span(&mut range, toml_table_range(table));
+            }
+            range
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn convert_toml_table(
     table: &toml_edit::Table,
@@ -510,7 +564,8 @@ fn convert_toml_table(
     depth: usize,
     limits: DecodeLimits,
     limited: bool,
-    span: Option<core::ops::Range<usize>>,
+    span: Option<TomlSpan>,
+    key_hint: Option<TomlSpan>,
     map: &mut Option<SourceMapBuilder>,
     track: bool,
 ) -> Result<()> {
@@ -523,10 +578,34 @@ fn convert_toml_table(
     for (key, item) in table.iter() {
         builder.key(key.as_bytes())?;
         check_toml_limits(builder, limits, limited)?;
-        convert_toml_item(item, builder, depth + 1, limits, limited, map, track)?;
+        let key_span = table
+            .get_key_value(key)
+            .and_then(|(k, _)| non_empty_span(k.span()));
+        convert_toml_item(
+            item,
+            builder,
+            depth + 1,
+            limits,
+            limited,
+            key_span,
+            map,
+            track,
+        )?;
     }
     builder.end_object()?;
-    record_toml_span(map, track, node_id, table.span().or(span.clone()), span);
+    let range = if !track {
+        None
+    } else if depth == 0 {
+        // Root table spans from toml_edit may be Some(0..0); the root node
+        // always covers the entire source document.
+        span.or_else(|| toml_table_range(table))
+    } else {
+        let mut range = toml_table_range(table);
+        extend_span(&mut range, span.clone());
+        extend_span(&mut range, key_hint);
+        range
+    };
+    record_toml_span(map, track, node_id, range, None);
     check_toml_limits(builder, limits, limited)
 }
 
@@ -537,6 +616,7 @@ fn convert_toml_item(
     depth: usize,
     limits: DecodeLimits,
     limited: bool,
+    key_hint: Option<TomlSpan>,
     map: &mut Option<SourceMapBuilder>,
     track: bool,
 ) -> Result<()> {
@@ -546,16 +626,18 @@ fn convert_toml_item(
         toml_edit::Item::Value(v) => {
             convert_toml_value(v, builder, depth, limits, limited, map, track)
         }
-        toml_edit::Item::Table(t) => convert_toml_table(
-            t,
-            builder,
-            depth,
-            limits,
-            limited,
-            item_span.or_else(|| t.span()),
-            map,
-            track,
-        ),
+        toml_edit::Item::Table(t) => {
+            let fallback = if track {
+                non_empty_span(item_span)
+                    .or_else(|| non_empty_span(t.span()))
+                    .or_else(|| key_hint.clone())
+            } else {
+                None
+            };
+            convert_toml_table(
+                t, builder, depth, limits, limited, fallback, key_hint, map, track,
+            )
+        }
         toml_edit::Item::ArrayOfTables(aot) => {
             if depth >= 128 {
                 return Err(Error::simple(ErrorCode::DepthLimit));
@@ -564,19 +646,34 @@ fn convert_toml_item(
             builder.begin_array()?;
             check_toml_limits(builder, limits, limited)?;
             for table in aot.iter() {
+                let fallback = if track {
+                    non_empty_span(table.span())
+                        .or_else(|| non_empty_span(item_span.clone()))
+                        .or_else(|| key_hint.clone())
+                } else {
+                    None
+                };
                 convert_toml_table(
                     table,
                     builder,
                     depth + 1,
                     limits,
                     limited,
-                    table.span().or(item_span.clone()),
+                    fallback,
+                    None,
                     map,
                     track,
                 )?;
             }
             builder.end_array()?;
-            record_toml_span(map, track, node_id, aot.span().or(item_span), None);
+            let aot_range = if track {
+                non_empty_span(aot.span())
+                    .or_else(|| toml_item_range(item))
+                    .or(key_hint)
+            } else {
+                None
+            };
+            record_toml_span(map, track, node_id, aot_range, None);
             check_toml_limits(builder, limits, limited)
         }
     }

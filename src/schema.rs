@@ -2,6 +2,7 @@
 //! `schema` feature). This module is domain-neutral and has no dependencies
 //! beyond the core library; FH-specific semantics live in `fh_spec`.
 
+use crate::diag_path::valid_utf8_char_len;
 use crate::diagnostic::{Diagnostic, PathStack};
 use crate::diff::{node_to_value, value_eq};
 use crate::doc::{Doc, NodeView};
@@ -219,7 +220,9 @@ fn apply_defaults_value(schema: &Schema, value: &mut Value) {
                 if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == key) {
                     apply_defaults_value(prop, existing);
                 } else if let Some(default) = prop.default_value() {
-                    entries.push((key.clone(), default.clone()));
+                    let mut value = default.clone();
+                    apply_defaults_value(prop, &mut value);
+                    entries.push((key.clone(), value));
                 }
             }
         }
@@ -599,6 +602,59 @@ fn json_escape(s: &str, out: &mut String) {
     out.push('"');
 }
 
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// Encodes arbitrary bytes as a deterministic, lossless UTF-8 string for JSON
+/// output: valid UTF-8 scalar values are preserved, literal `~` becomes `~0`,
+/// and invalid UTF-8 bytes become lowercase `~xx` (injective on raw bytes).
+fn encode_bytes_lossless(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'~' {
+            out.push_str("~0");
+            i += 1;
+        } else if let Some(n) = valid_utf8_char_len(bytes, i) {
+            if let Ok(s) = core::str::from_utf8(&bytes[i..i + n]) {
+                out.push_str(s);
+            }
+            i += n;
+        } else {
+            out.push('~');
+            out.push(char::from(HEX[(b >> 4) as usize]));
+            out.push(char::from(HEX[(b & 0x0f) as usize]));
+            i += 1;
+        }
+    }
+    out
+}
+
+fn write_json_bytes(bytes: &[u8], out: &mut String) {
+    let s = encode_bytes_lossless(bytes);
+    json_escape(&s, out);
+}
+
+fn dec_literal(v: f64) -> Option<&'static str> {
+    if v.is_nan() {
+        Some("NaN")
+    } else if v == f64::INFINITY {
+        Some("inf")
+    } else if v == f64::NEG_INFINITY {
+        Some("-inf")
+    } else {
+        None
+    }
+}
+
+fn write_dec_number_or_label(v: f64, out: &mut String) {
+    if let Some(label) = dec_literal(v) {
+        json_escape(label, out);
+    } else {
+        let _ = write!(out, "{v}");
+    }
+}
+
 fn write_json_value(v: &Value, out: &mut String) {
     match v {
         Value::Null => out.push_str("null"),
@@ -606,12 +662,9 @@ fn write_json_value(v: &Value, out: &mut String) {
         Value::Int(i) => {
             let _ = write!(out, "{i}");
         }
-        Value::Dec(f) if f.is_finite() => {
-            let _ = write!(out, "{f}");
-        }
-        Value::Dec(_) => out.push_str("null"),
-        Value::Text(s) => json_escape(s, out),
-        Value::TextBytes(b) | Value::Bytes(b) => json_escape(&String::from_utf8_lossy(b), out),
+        Value::Dec(f) => write_dec_number_or_label(*f, out),
+        Value::Text(s) => write_json_bytes(s.as_bytes(), out),
+        Value::TextBytes(b) | Value::Bytes(b) => write_json_bytes(b, out),
         Value::Array(items) => {
             out.push('[');
             for (j, item) in items.iter().enumerate() {
@@ -628,7 +681,7 @@ fn write_json_value(v: &Value, out: &mut String) {
                 if j > 0 {
                     out.push(',');
                 }
-                json_escape(&String::from_utf8_lossy(k), out);
+                write_json_bytes(k, out);
                 out.push(':');
                 write_json_value(val, out);
             }
@@ -655,10 +708,12 @@ fn write_json_schema(schema: &Schema, out: &mut String) {
         SchemaKind::Dec { min, max } => {
             out.push_str("{\"type\":\"number\"");
             if let Some(m) = min {
-                let _ = write!(out, ",\"minimum\":{m}");
+                out.push_str(",\"minimum\":");
+                write_dec_number_or_label(*m, out);
             }
             if let Some(m) = max {
-                let _ = write!(out, ",\"maximum\":{m}");
+                out.push_str(",\"maximum\":");
+                write_dec_number_or_label(*m, out);
             }
             out.push('}');
         }
@@ -720,8 +775,7 @@ fn write_json_schema(schema: &Schema, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                let key = String::from_utf8_lossy(key);
-                json_escape(&key, out);
+                write_json_bytes(key, out);
                 out.push(':');
                 write_json_schema(prop, out);
             }
@@ -732,8 +786,7 @@ fn write_json_schema(schema: &Schema, out: &mut String) {
                     if i > 0 {
                         out.push(',');
                     }
-                    let key = String::from_utf8_lossy(key);
-                    json_escape(&key, out);
+                    write_json_bytes(key, out);
                 }
                 out.push(']');
             }

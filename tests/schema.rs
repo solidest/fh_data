@@ -365,3 +365,109 @@ fn validation_fuzz_never_panics() {
         let _ = schema.apply_defaults(&d).unwrap();
     }
 }
+
+#[test]
+fn apply_defaults_recurses_into_inserted_objects() {
+    let nested = Schema::object(
+        vec![(
+            b"b".to_vec(),
+            Schema::int(None, None).with_default(Value::Int(5)),
+        )],
+        vec![],
+        true,
+    )
+    .with_default(Value::Object(vec![]));
+    let schema = Schema::object(
+        vec![
+            (b"a".to_vec(), nested.clone()),
+            (b"keep".to_vec(), Schema::int(None, None)),
+        ],
+        vec![],
+        true,
+    );
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    b.end_object().unwrap();
+    let empty = b.finish().unwrap();
+    let filled = schema.apply_defaults(&empty).unwrap();
+    assert_eq!(filled.get_path("a.b").unwrap().as_i64(), Some(5));
+    // Existing object with the same schema also receives the nested default.
+    let existing = obj(|b| {
+        b.key(b"a").unwrap();
+        b.begin_object().unwrap();
+        b.end_object().unwrap();
+    });
+    let filled_existing = schema.apply_defaults(&existing).unwrap();
+    assert_eq!(filled_existing.get_path("a.b").unwrap().as_i64(), Some(5));
+    // Existing values are preserved.
+    let custom = obj(|b| {
+        b.key(b"a").unwrap();
+        b.begin_object().unwrap();
+        b.key(b"b").unwrap();
+        b.int(9).unwrap();
+        b.end_object().unwrap();
+        b.key(b"keep").unwrap();
+        b.int(1).unwrap();
+    });
+    let filled_custom = schema.apply_defaults(&custom).unwrap();
+    assert_eq!(filled_custom.get_path("a.b").unwrap().as_i64(), Some(9));
+    assert_eq!(filled_custom.get_path("keep").unwrap().as_i64(), Some(1));
+}
+
+#[test]
+fn json_schema_output_is_valid_json_for_special_values_and_raw_keys() {
+    let schema = Schema {
+        kind: SchemaKind::Object {
+            properties: vec![
+                (vec![0xff], Schema::dec(Some(f64::NAN), Some(f64::INFINITY))),
+                (
+                    b"~key".to_vec(),
+                    Schema::enum_values(vec![
+                        Value::Dec(f64::NAN),
+                        Value::Dec(f64::NEG_INFINITY),
+                        Value::Dec(f64::INFINITY),
+                        Value::Text("~x".into()),
+                        Value::Bytes(vec![0xff]),
+                        Value::TextBytes(vec![0xfe]),
+                    ]),
+                ),
+            ],
+            required: vec![vec![0xff]],
+            allow_additional: false,
+        },
+        default: None,
+    };
+    let text = schema.to_json_schema();
+    assert!(!text.contains('\u{FFFD}'), "lossy output: {text}");
+    assert_eq!(text, schema.to_json_schema());
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let props = parsed.get("properties").unwrap().as_object().unwrap();
+    // ~ is escaped injectively for keys; raw 0xff is ~ff; non-UTF8 is not lossy.
+    let raw_prop = props.get("~ff").expect("lossless raw key ~ff");
+    assert_eq!(raw_prop["minimum"], serde_json::json!("NaN"));
+    assert_eq!(raw_prop["maximum"], serde_json::json!("inf"));
+    let enum_prop = props.get("~0key").expect("lossless ~key");
+    let values = enum_prop["enum"].as_array().unwrap();
+    assert_eq!(
+        values,
+        &vec![
+            serde_json::json!("NaN"),
+            serde_json::json!("-inf"),
+            serde_json::json!("inf"),
+            serde_json::json!("~0x"),
+            serde_json::json!("~ff"),
+            serde_json::json!("~fe"),
+        ]
+    );
+    assert!(values.iter().all(|v| !v.is_null()));
+    assert_eq!(
+        parsed["required"],
+        serde_json::json!(["~ff"]),
+        "required keys use the same lossless encoding"
+    );
+
+    // Ordinary text and schema structure remain standard JSON Schema.
+    let simple = config_schema();
+    let parsed_simple: serde_json::Value = serde_json::from_str(&simple.to_json_schema()).unwrap();
+    assert_eq!(parsed_simple["type"], "object");
+}

@@ -1,0 +1,378 @@
+//! Regression tests for the 0.4.1 review findings (all 10 items).
+
+use fh_data::*;
+
+fn arrange_keys(b: &mut DocBuilder<'static>, keys: &[&[u8]], value: i64) {
+    b.begin_object().unwrap();
+    for k in keys {
+        b.key(k).unwrap();
+        b.int(value).unwrap();
+    }
+    b.end_object().unwrap();
+}
+
+#[test]
+fn skip_children_on_scalar_is_noop_and_does_not_truncate_parent() {
+    let mut b = DocBuilder::new();
+    b.begin_array().unwrap();
+    for i in 1..=3 {
+        b.int(i).unwrap();
+    }
+    b.end_array().unwrap();
+    let doc = b.finish().unwrap();
+
+    struct SkipScalars {
+        ints: Vec<i64>,
+        non_container_skips: usize,
+    }
+    impl<'d> DocVisitor<'d> for SkipScalars {
+        fn enter(
+            &mut self,
+            node: NodeView<'d>,
+            _depth: usize,
+            _path: &PathStack<'d>,
+        ) -> VisitControl {
+            if let Some(v) = node.as_i64() {
+                self.ints.push(v);
+                self.non_container_skips += 1;
+                VisitControl::SkipChildren
+            } else {
+                VisitControl::Continue
+            }
+        }
+    }
+    let mut v = SkipScalars {
+        ints: Vec::new(),
+        non_container_skips: 0,
+    };
+    walk_doc(&doc, &mut v);
+    assert_eq!(v.ints, vec![1, 2, 3]);
+    assert_eq!(v.non_container_skips, 3);
+
+    // Direct cursor usage: SkipChildren on scalar Enters must not clear the
+    // parent frame's remaining count.
+    let mut cursor = DocCursor::new(&doc);
+    let mut entered = Vec::new();
+    while let Some(item) = cursor.next_item() {
+        if item.event == CursorEvent::Enter {
+            entered.push(item.node.as_i64());
+            if item.node.as_i64().is_some() {
+                cursor.skip_children();
+            }
+        }
+    }
+    assert_eq!(entered, vec![None, Some(1), Some(2), Some(3)]);
+}
+
+#[test]
+fn memory_derived_decode_limits_allow_wide_object_scratch() {
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    for i in 0..40 {
+        b.key(format!("key_{i:02}")).unwrap();
+        b.int(i).unwrap();
+    }
+    b.end_object().unwrap();
+    let doc = b.finish().unwrap();
+    let bytes = doc.encode_fhbin().unwrap();
+    let mem = doc.memory_usage();
+    let limits = DecodeLimits::from_memory_usage(&mem);
+    let base = mem.node_storage_bytes + mem.key_table_bytes;
+    // 40 keys need cap = 40 + 20 = 60 u64 slots = 480 bytes worst-case scratch.
+    assert!(limits.max_alloc_bytes >= base + 480);
+    let decoded =
+        decode_with_limits(&bytes, limits).expect("derived limits must accept the source doc");
+    assert_eq!(decoded, doc);
+
+    // A nested wide object is also accepted with derived limits.
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    b.key(b"outer").unwrap();
+    b.begin_object().unwrap();
+    for i in 0..64 {
+        b.key(format!("nested_{i:02}")).unwrap();
+        b.int(i).unwrap();
+    }
+    b.end_object().unwrap();
+    b.end_object().unwrap();
+    let doc = b.finish().unwrap();
+    let bytes = doc.encode_fhbin().unwrap();
+    let limits = DecodeLimits::from_memory_usage(&doc.memory_usage());
+    assert_eq!(decode_with_limits(&bytes, limits).unwrap(), doc);
+}
+
+#[test]
+fn path_stack_equality_ignores_popped_and_cleared_slots() {
+    let mut a = PathStack::new();
+    let key = b"x";
+    let idx = 3;
+    assert!(a.push_key(key));
+    assert!(a.push_index(idx));
+    assert!(a.pop().is_some());
+    assert!(a.pop().is_some());
+    let empty = PathStack::new();
+    assert_eq!(a, empty);
+    assert_eq!(a.as_slice(), empty.as_slice());
+
+    let mut b = PathStack::new();
+    assert!(b.push_key(b"a"));
+    assert!(b.push_index(1));
+    let mut c = PathStack::new();
+    assert!(c.push_key(b"a"));
+    assert!(c.push_index(1));
+    assert_eq!(b, c);
+    c.pop();
+    c.push_index(2);
+    assert_ne!(b, c);
+    b.clear();
+    c.clear();
+    assert_eq!(b, c);
+
+    let d1 = Diagnostic::new(ErrorCode::NotFound).with_path({
+        let mut p = PathStack::new();
+        p.push_key(b"t");
+        p.pop();
+        p
+    });
+    let d2 = Diagnostic::new(ErrorCode::NotFound);
+    assert_eq!(d1, d2);
+}
+
+#[test]
+fn non_utf8_keys_are_lossless_in_pointers_diff_patch_and_merge() {
+    let key: &[u8] = &[0xff, b'/', b'~', 0x80];
+    let mut b1 = DocBuilder::new();
+    arrange_keys(&mut b1, &[key], 1);
+    let old = b1.finish().unwrap();
+    let mut b2 = DocBuilder::new();
+    arrange_keys(&mut b2, &[key], 2);
+    let new = b2.finish().unwrap();
+
+    // Document pointer round-trip with lossless ~xx encoding.
+    let node = old.root().entries().next().unwrap().1;
+    let path = old.path_of(node.id()).unwrap();
+    let ptr = path.to_pointer_string();
+    assert!(!ptr.contains('\u{FFFD}'), "lossy pointer: {ptr}");
+    assert_eq!(ptr, "/~ff~1~0~80");
+    let mut buf = [0u8; 64];
+    let n = path.write_pointer(&mut buf).unwrap();
+    assert_eq!(&buf[..n], ptr.as_bytes());
+    assert_eq!(old.pointer(&ptr).unwrap().as_i64(), Some(1));
+    let diag = Diagnostic::new(ErrorCode::KeyNotFound).with_path(path.clone());
+    assert!(diag.to_string().contains(&ptr));
+
+    // Invalid standard escapes remain rejected.
+    assert!(old.pointer("/~2f").is_none());
+    assert!(old.pointer("/~8g").is_none());
+
+    // Diff/patch locate the real raw key.
+    let d = diff(&old, &new);
+    assert_eq!(d.len(), 1);
+    assert!(d.entries[0].pointer.contains("~ff"), "{:?}", d.entries[0]);
+    assert!(!d.entries[0].pointer.contains('\u{FFFD}'));
+    let patched = d.apply(&old).unwrap();
+    assert_eq!(patched, new);
+    let patch = d.to_patch();
+    patch.validate(&old).unwrap();
+    assert_eq!(patch.apply(&old).unwrap(), new);
+
+    // Invalid pointer syntax is rejected by patch.
+    let bad = Patch {
+        ops: vec![PatchOp::Add {
+            pointer: "/~2f".into(),
+            value: Value::Int(1),
+        }],
+    };
+    assert_eq!(
+        bad.validate(&old).unwrap_err().code(),
+        ErrorCode::InvalidPath
+    );
+
+    // Merge conflict pointer and OriginMap lookup work for raw keys.
+    let inputs = [
+        MergeInput {
+            id: "l",
+            doc: &old,
+            source_map: None,
+        },
+        MergeInput {
+            id: "r",
+            doc: &new,
+            source_map: None,
+        },
+    ];
+    let res = merge_with_origin(&inputs).unwrap();
+    assert_eq!(res.conflicts.len(), 1);
+    let cp = &res.conflicts[0].pointer;
+    assert_eq!(cp, "/~ff~1~0~80");
+    assert_eq!(res.doc.pointer(cp).unwrap().as_i64(), Some(2));
+    assert_eq!(
+        res.origins.origin_by_pointer(&res.doc, cp).unwrap().doc_id,
+        "r"
+    );
+}
+
+#[test]
+fn wide_object_diff_and_merge_are_correct_and_not_quadratic() {
+    let n = if cfg!(miri) { 64usize } else { 2000usize };
+    let mut keys: Vec<Vec<u8>> = (0..n).map(|i| format!("k{i:04}").into_bytes()).collect();
+    // Build old in ascending order, new in reverse order with a few changes.
+    let mut b1 = DocBuilder::new();
+    b1.begin_object().unwrap();
+    for (i, k) in keys.iter().enumerate() {
+        b1.key(k).unwrap();
+        b1.int(i as i64).unwrap();
+    }
+    b1.end_object().unwrap();
+    let old = b1.finish().unwrap();
+    keys.reverse();
+    let mut b2 = DocBuilder::new();
+    b2.begin_object().unwrap();
+    let last_idx = n - 1;
+    for k in &keys {
+        let idx: usize = core::str::from_utf8(&k[1..]).unwrap().parse().unwrap();
+        b2.key(k).unwrap();
+        b2.int(if idx == 10 || idx == last_idx {
+            idx as i64 + 10000
+        } else {
+            idx as i64
+        })
+        .unwrap();
+    }
+    b2.end_object().unwrap();
+    let new = b2.finish().unwrap();
+
+    let d = diff(&old, &new);
+    assert_eq!(d.len(), 2);
+    let ptrs: Vec<_> = d.entries.iter().map(|e| e.pointer.as_str()).collect();
+    let last_ptr = format!("/k{last_idx:04}");
+    assert_eq!(ptrs, vec!["/k0010".to_string(), last_ptr]);
+    let round = d.apply(&old).unwrap();
+    assert_eq!(round, new);
+
+    // Merge wide objects, including overwriting every key and appending one.
+    let mut b3 = DocBuilder::new();
+    b3.begin_object().unwrap();
+    for k in &keys {
+        let idx: usize = core::str::from_utf8(&k[1..]).unwrap().parse().unwrap();
+        b3.key(k).unwrap();
+        b3.int(idx as i64 + 1).unwrap();
+    }
+    b3.key(b"new_key").unwrap();
+    b3.int(7).unwrap();
+    b3.end_object().unwrap();
+    let overlay = b3.finish().unwrap();
+    let inputs = [
+        MergeInput {
+            id: "base",
+            doc: &old,
+            source_map: None,
+        },
+        MergeInput {
+            id: "overlay",
+            doc: &overlay,
+            source_map: None,
+        },
+    ];
+    let merged = merge_with_origin(&inputs).unwrap();
+    assert_eq!(merged.doc.root().len(), n + 1);
+    assert_eq!(merged.conflicts.len(), n);
+    assert_eq!(merged.doc.get_path("k0000").unwrap().as_i64(), Some(1));
+    assert_eq!(merged.doc.get_path("new_key").unwrap().as_i64(), Some(7));
+    let mid_key = format!("k{:04}", n / 2);
+    assert_eq!(
+        merged
+            .origins
+            .origin_by_path(&merged.doc, &mid_key)
+            .unwrap()
+            .doc_id,
+        "overlay"
+    );
+    // Original object member order is preserved for existing keys; new key appended.
+    assert_eq!(merged.doc.root().entries().next().unwrap().0, b"k0000");
+    assert_eq!(merged.doc.root().entries().last().unwrap().0, b"new_key");
+
+    // Wide value equality through patch validation (replace whole object).
+    let mut expected_entries = Vec::with_capacity(n + 1);
+    for k in &keys {
+        let idx: usize = core::str::from_utf8(&k[1..]).unwrap().parse().unwrap();
+        expected_entries.push((k.clone(), Value::Int(idx as i64 + 1)));
+    }
+    expected_entries.push((b"new_key".to_vec(), Value::Int(7)));
+    let expected_value = Value::Object(expected_entries);
+    let patch = Patch {
+        ops: vec![PatchOp::Replace {
+            pointer: String::new(),
+            old: expected_value,
+            new: Value::Int(1),
+        }],
+    };
+    let replaced = patch.apply(&merged.doc).unwrap();
+    assert_eq!(replaced.root().as_i64(), Some(1));
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn source_map_length_and_multibyte_boundary_rules() {
+    let src = "\"é\"";
+    let (doc, map) = Doc::from_json_with_source(src).unwrap();
+    assert_eq!(map.source_len(), src.len());
+    assert_eq!(map.line_col(0), Some(LineCol { line: 1, column: 1 }));
+    // é is two bytes at offsets 1..3; offset 2 is a continuation byte.
+    assert_eq!(map.line_col(1), Some(LineCol { line: 1, column: 2 }));
+    assert_eq!(map.line_col(2), None);
+    assert_eq!(map.line_col(3), Some(LineCol { line: 1, column: 3 }));
+    assert_eq!(
+        map.line_col(src.len()),
+        Some(LineCol { line: 1, column: 4 })
+    );
+    assert_eq!(map.line_col(src.len() + 1), None);
+    assert_eq!(map.line_col(100), None);
+    assert_eq!(
+        map.span(doc.root().id()).unwrap().byte_end as usize,
+        src.len()
+    );
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_root_and_implicit_table_spans_cover_members() {
+    let root_src = "[server]\nname = \"x\"\n";
+    let (doc, map) = Doc::from_toml_with_source(root_src).unwrap();
+    let root = map.span_for_node(doc.root()).unwrap();
+    assert_eq!(root.byte_start, 0);
+    assert_eq!(root.byte_end as usize, root_src.len());
+    assert_eq!(root.start(), LineCol { line: 1, column: 1 });
+
+    let dotted = "a.b = 1\n";
+    let (doc, map) = Doc::from_toml_with_source(dotted).unwrap();
+    let a = map
+        .span_by_path(&doc, "a")
+        .expect("implicit table a must have a span");
+    assert_eq!(&dotted[a.byte_range()], "a.b = 1");
+    assert_eq!(a.start(), LineCol { line: 1, column: 1 });
+    let b = map.span_by_path(&doc, "a.b").unwrap();
+    assert_eq!(&dotted[b.byte_range()], "1");
+
+    let nested = "a.b.c = 1\na.d = 2\n";
+    let (doc, map) = Doc::from_toml_with_source(nested).unwrap();
+    let a = map
+        .span_by_path(&doc, "a")
+        .expect("nested implicit table span");
+    assert_eq!(a.byte_start, 0);
+    assert_eq!(&nested[a.byte_range()], nested.trim_end());
+    let mid = map
+        .span_by_path(&doc, "a.b")
+        .expect("nested implicit table b span");
+    assert!(mid.byte_end > mid.byte_start);
+
+    // Root span for a table-only document no longer 0..0.
+    let table_src = "[a.b]\nx = 1\n[a]\ny = 2\n";
+    let (doc, map) = Doc::from_toml_with_source(table_src).unwrap();
+    let root = map.span_for_node(doc.root()).unwrap();
+    assert_eq!(root.byte_start, 0);
+    assert_eq!(root.byte_end as usize, table_src.len());
+    let a_span = map.span_by_path(&doc, "a").unwrap();
+    assert_eq!(a_span.byte_start, 0);
+    assert_eq!(&table_src[a_span.byte_range()], table_src.trim_end());
+}

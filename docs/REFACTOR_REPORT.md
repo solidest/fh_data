@@ -178,3 +178,23 @@ MSRV 1.85 检查与 Miri/fuzz smoke 见发布前执行记录；`fuzz_smoke` 与�
    缓冲）；调用方若需限制总内存应额外按输入字节设置策略。
 
 *报告结束。*
+
+## 6. 0.4.1 评审问题修复记录
+
+0.4.1 修复代码评审指出的 10 项问题，全部有回归测试与基准：
+
+| 评审问题 | 修复 | 测试/基准 |
+|---|---|---|
+| 标量 SkipChildren 截断父遍历 | `DocCursor` 记录当前容器栈帧，标量/Leave 上 `skip_children` no-op | `tests/review_regressions.rs::skip_children_on_scalar_is_noop_and_does_not_truncate_parent` |
+| 推导解码限制拒绝源文档 | `to_decode_limits` 计入宽对象 scratch `(key_count + key_count/2)×8` | `review_regressions::memory_derived_decode_limits_allow_wide_object_scratch` |
+| TOML 隐式表无区间 | `toml_table_range` 递归合成成员+键区间并合并父 key hint | `review_regressions::toml_root_and_implicit_table_spans_cover_members` |
+| TOML 根 span 为 0..0 | 根节点固定使用完整源码区间 | 同上 |
+| 非 UTF-8 键 pointer 有损 | 以 `~xx` 无损编码（`~` 始终 `~0`），`Doc::pointer`/diff/patch/merge 全链路一致 | `review_regressions::non_utf8_keys_are_lossless_in_pointers_diff_patch_and_merge` |
+| PathStack 相等含残留槽位 | 手写 `PartialEq`/`Eq` 仅比较 `as_slice()`，并在 pop 时清槽 | `review_regressions::path_stack_equality_ignores_popped_and_cleared_slots` |
+| Schema 默认值未递归 | 插入默认值后递归 `apply_defaults_value` | `tests/schema.rs::apply_defaults_recurses_into_inserted_objects` |
+| 宽对象 diff/merge O(m²) | 排序 merge-join / HashMap 索引 / >32 成员排序相等 | `review_regressions::wide_object_diff_and_merge_are_correct_and_not_quadratic`；`refactor_bench` `wide_objects`（2,000 成员） |
+| Schema JSON Schema 非法/有损 | 非有限 Dec 输出确定字符串；键/字节 `~0`/`~xx` 无损编码；`serde_json` 解析验证 | `tests/schema.rs::json_schema_output_is_valid_json_for_special_values_and_raw_keys` |
+| SourceMap::line_col 越界伪造 | 保存 `source_len`；越界或续字节偏移返回 `None`；新增 `source_len()` | `review_regressions::source_map_length_and_multibyte_boundary_rules` |
+
+宽对象基准（0.4.1，2,000 成员）：diff 约 37.1 M members/s（2 条变更、54 µs），merge 约 4,609 objects/s（2,000 冲突、217 µs），diff 往返与来源/顺序检查通过；结果写入 `bench/results/refactor_latest.json` 并同步基线。
+

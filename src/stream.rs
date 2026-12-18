@@ -46,6 +46,7 @@ pub struct DocCursor<'d> {
     emitted_root: bool,
     pending_pop: bool,
     current_depth: usize,
+    current_is_container_frame: bool,
 }
 
 impl<'d> DocCursor<'d> {
@@ -73,8 +74,12 @@ impl<'d> DocCursor<'d> {
 
     /// Skips the remaining children of the container just entered; the next
     /// call to [`next_item`](Self::next_item) will produce its `Leave` event.
+    /// Calling this after a non-container `Enter` (or a `Leave`) is a no-op.
     #[inline]
     pub fn skip_children(&mut self) {
+        if !self.current_is_container_frame {
+            return;
+        }
         if let Some(Some(frame)) = self.frames.get_mut(self.stack_len.saturating_sub(1)) {
             frame.remaining = 0;
         }
@@ -110,6 +115,7 @@ impl<'d> DocCursor<'d> {
                 }
             };
             self.current_depth = 0;
+            self.current_is_container_frame = root.tag().is_container();
             if !root.tag().is_container() {
                 // A scalar root has no children and no Leave event.
                 self.stack_len = 0;
@@ -163,6 +169,7 @@ impl<'d> DocCursor<'d> {
                             path_pushed: pushed,
                         });
                         self.stack_len += 1;
+                        self.current_is_container_frame = true;
                         return Some(CursorItem {
                             node: child,
                             depth,
@@ -172,6 +179,7 @@ impl<'d> DocCursor<'d> {
                     // Documents validated at depth <= 128 never reach this;
                     // degrade safely by treating the over-deep node as a leaf.
                     self.pending_pop = pushed;
+                    self.current_is_container_frame = false;
                     return Some(CursorItem {
                         node: child,
                         depth,
@@ -179,6 +187,7 @@ impl<'d> DocCursor<'d> {
                     });
                 }
                 self.pending_pop = pushed;
+                self.current_is_container_frame = false;
                 return Some(CursorItem {
                     node: child,
                     depth,
@@ -189,6 +198,7 @@ impl<'d> DocCursor<'d> {
             self.stack_len -= 1;
             let depth = self.stack_len;
             self.current_depth = depth;
+            self.current_is_container_frame = false;
             self.pending_pop = frame.path_pushed;
             if self.stack_len == 0 {
                 self.done = true;
@@ -251,6 +261,7 @@ impl<'d> DocCursor<'d> {
             emitted_root: false,
             pending_pop: false,
             current_depth: 0,
+            current_is_container_frame: false,
         };
         cursor.frames[0] = Some(Frame {
             node: root,
@@ -313,10 +324,25 @@ impl DocMemory {
     /// Maps this accounting into decode resource limits suitable for
     /// decoding a document of comparable size.
     pub fn to_decode_limits(&self) -> DecodeLimits {
+        // Decoding a wide object (>32 members) validates key uniqueness with
+        // a reusable scratch hash table of `cap = m + m/2` u64 slots. The
+        // largest possible wide object is bounded by the document's key
+        // count, so include that worst-case scratch budget in `max_alloc_bytes`.
+        let scratch_bytes = if self.key_count > 32 {
+            self.key_count
+                .saturating_add(self.key_count / 2)
+                .max(8)
+                .saturating_mul(core::mem::size_of::<u64>())
+        } else {
+            0
+        };
         DecodeLimits {
             max_nodes: self.node_count,
             max_keys: self.key_count,
-            max_alloc_bytes: self.node_storage_bytes.saturating_add(self.key_table_bytes),
+            max_alloc_bytes: self
+                .node_storage_bytes
+                .saturating_add(self.key_table_bytes)
+                .saturating_add(scratch_bytes),
         }
     }
 }

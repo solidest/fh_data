@@ -7,6 +7,7 @@ use crate::doc::{Doc, NodeView};
 use crate::error::{Error, ErrorCode, Result};
 use crate::node::{NodeId, ValueTag};
 use crate::source::{SourceMap, SourceSpan};
+use std::collections::HashMap;
 
 /// One merge input document with a stable identifier and optional source map.
 #[derive(Clone, Copy)]
@@ -201,13 +202,23 @@ fn mval_eq(a: &MVal<'_>, b: &MVal<'_>) -> bool {
             if x.len() != y.len() {
                 return false;
             }
-            for (kx, vx) in x {
-                match y.iter().find(|(ky, _)| ky == kx) {
-                    Some((_, vy)) if mval_eq(vx, vy) => {}
-                    _ => return false,
+            if x.len() <= 32 {
+                for (kx, vx) in x {
+                    match y.iter().find(|(ky, _)| ky == kx) {
+                        Some((_, vy)) if mval_eq(vx, vy) => {}
+                        _ => return false,
+                    }
                 }
+                true
+            } else {
+                let mut xs: Vec<&(Vec<u8>, MVal<'_>)> = x.iter().collect();
+                let mut ys: Vec<&(Vec<u8>, MVal<'_>)> = y.iter().collect();
+                xs.sort_by(|a, b| a.0.cmp(&b.0));
+                ys.sort_by(|a, b| a.0.cmp(&b.0));
+                xs.iter()
+                    .zip(ys.iter())
+                    .all(|(a, b)| a.0 == b.0 && mval_eq(&a.1, &b.1))
             }
-            true
         }
         _ => false,
     }
@@ -274,14 +285,34 @@ fn merge_mval<'a>(
         let MVal::Object(left_entries, _) = left else {
             unreachable!()
         };
-        for (key, rval) in right_entries {
-            if let Some((_, lval)) = left_entries.iter_mut().find(|(k, _)| k == &key) {
-                push_seg_key(path, &key);
-                let res = merge_mval(lval, rval, path, policy, conflicts);
-                path.pop();
-                res?;
-            } else {
-                left_entries.push((key, rval));
+        if left_entries.len().saturating_mul(right_entries.len()) > 1024 {
+            // Wide objects: index the left side once to avoid O(m²) lookup.
+            let mut index: HashMap<Vec<u8>, usize> = HashMap::with_capacity(left_entries.len());
+            for (i, (k, _)) in left_entries.iter().enumerate() {
+                index.insert(k.clone(), i);
+            }
+            for (key, rval) in right_entries {
+                if let Some(&idx) = index.get(&key) {
+                    push_seg_key(path, &key);
+                    let res = merge_mval(&mut left_entries[idx].1, rval, path, policy, conflicts);
+                    path.pop();
+                    res?;
+                } else {
+                    let idx = left_entries.len();
+                    index.insert(key.clone(), idx);
+                    left_entries.push((key, rval));
+                }
+            }
+        } else {
+            for (key, rval) in right_entries {
+                if let Some((_, lval)) = left_entries.iter_mut().find(|(k, _)| k == &key) {
+                    push_seg_key(path, &key);
+                    let res = merge_mval(lval, rval, path, policy, conflicts);
+                    path.pop();
+                    res?;
+                } else {
+                    left_entries.push((key, rval));
+                }
             }
         }
         return Ok(());

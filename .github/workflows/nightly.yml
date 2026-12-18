@@ -18,7 +18,7 @@ jobs:
       - name: Run format adapter consistency tests under Miri
         run: cargo +nightly miri test --test format_matrix
       - name: Run 0.4.0 refactor tests under Miri
-        run: cargo +nightly miri test --all-features --test refactor_source_diag --test refactor_merge_diff --test trace_context --test schema
+        run: cargo +nightly miri test --all-features --test refactor_source_diag --test refactor_merge_diff --test trace_context --test schema --test review_regressions
 
   fuzz:
     runs-on: ubuntu-latest

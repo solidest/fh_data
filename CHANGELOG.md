@@ -2,6 +2,49 @@
 
 All notable changes to `fh_data` are documented here.
 
+## 0.4.1 — 2026-12-18
+
+### Fixed
+
+- `DocCursor::skip_children` now only clears the frame of a container just
+  entered; calling it on a non-container Enter (or Leave) is a no-op, so parent
+  siblings are no longer dropped.
+- `DocMemory::to_decode_limits` includes the worst-case wide-object validation
+  scratch budget `(key_count + key_count/2) × 8` bytes when `key_count > 32`;
+  `decode_with_limits` derived from a document's own memory accounting accepts
+  that document (including 40+ member wide objects).
+- TOML `SourceMap`: root node span now covers the full source (`0..src.len()`)
+  rather than toml_edit's empty `0..0`; implicit/dotted-key tables without a
+  toml_edit span receive a synthesized covering range (member key/value spans
+  plus parent key hint), so `span_by_path("a")` works for `a.b = 1`.
+- Lossless JSON Pointer encoding for non-UTF-8 object keys: invalid bytes are
+  emitted as `~xx` (literal `~` remains `~0`); `PathStack`, `Diagnostic` display,
+  `Doc::pointer`, `diff`/`Patch` and merge conflict pointers all agree, so raw
+  keys round-trip instead of being lossy U+FFFD replacements. Invalid escapes
+  still return `InvalidPath`/`None`.
+- `PathStack` equality (`PartialEq`/`Eq`) now compares only live segments
+  (`as_slice()`), ignoring popped/cleared slots; `Diagnostic` equality follows.
+- `Schema::apply_defaults` recursively applies nested defaults to newly inserted
+  default values (e.g. `a` defaults to `{}` and `a.b` defaults to `5` yields
+  `a.b = 5` whether `a` was absent or `{}`).
+- `Schema::to_json_schema` always produces valid JSON: non-finite `Dec` enum
+  values and bounds are deterministic strings (`"NaN"`, `"inf"`, `"-inf"`)
+  instead of invalid literals/`null`; property/required keys and arbitrary-byte
+  text use injective `~0`/`~xx` encoding rather than lossy UTF-8 replacement.
+- `SourceMap` stores the source length; `line_col` returns `None` for offsets
+  beyond `source_len()` or on UTF-8 continuation bytes (non-character
+  boundaries). Added `SourceMap::source_len()`.
+
+### Performance
+
+- Wide-object `diff`/`value_eq`/`node_eq` and merge `mval_eq`/`merge_mval` no
+  longer degrade to O(m²): diff sorts and merge-joins keys, merge builds a hash
+  index for large products, and equality uses sorted comparisons above 32
+  members. Added 2000-member diff/merge benchmark (`wide_objects`) to
+  `refactor_bench` and `bench/check_regression.py`.
+- Regression tests for all 10 review findings in `tests/review_regressions.rs`
+  and `tests/schema.rs`; full feature matrix, Miri and benchmark gates pass.
+
 ## 0.4.0 — 2026-12-18
 
 ### Added
