@@ -488,6 +488,14 @@ impl DocMut {
 
     // ---- internal helpers -------------------------------------------------
 
+    #[inline(always)]
+    fn check_prepared_depth(&self, node: Node, open_ancestors: usize) -> Result<()> {
+        if node.tag().is_container() && open_ancestors >= 128 {
+            return Err(Error::simple(ErrorCode::DepthLimit));
+        }
+        Ok(())
+    }
+
     #[inline]
     fn check_stats_fit(&self, stats: &ValueStats) -> Result<()> {
         let limit = u32::MAX as u64;
@@ -1266,6 +1274,7 @@ impl DocMut {
             deep = self.build_path_ids(object)?;
             deep.as_slice()
         };
+        self.check_prepared_depth(node, path.len())?;
         let bytes_len = bytes.map_or(0, |b| b.len()) as u64;
         let stats = ValueStats {
             nodes: 1,
@@ -1431,6 +1440,7 @@ impl DocMut {
         }
         let child = self.nth_child(parent, pos)?;
         let path = self.ancestors_of(parent)?;
+        self.check_prepared_depth(node, path.depth())?;
         let stats = ValueStats {
             nodes: 1,
             bytes: bytes.map_or(0, |b| b.len()) as u64,
@@ -1493,6 +1503,7 @@ impl DocMut {
             keys: 0,
         };
         if count == 0 {
+            self.check_prepared_depth(node, 0)?;
             self.check_stats_fit(&stats)?;
             let old_len = self.store.nodes.len();
             self.write_prepared(node, bytes, NO_KEY);
@@ -1536,6 +1547,7 @@ impl DocMut {
         }
         let parent = cur;
         let pnode = self.get_node(parent)?;
+        self.check_prepared_depth(node, used)?;
         let ancestors = &ids[..used];
         match segs[count - 1] {
             Seg::Key(k) => {

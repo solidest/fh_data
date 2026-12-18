@@ -1,5 +1,7 @@
 //! Regression tests for the 0.4.1 review findings (all 10 items).
 
+mod common;
+
 use fh_data::*;
 
 fn arrange_keys(b: &mut DocBuilder<'static>, keys: &[&[u8]], value: i64) {
@@ -375,4 +377,327 @@ fn toml_root_and_implicit_table_spans_cover_members() {
     let a_span = map.span_by_path(&doc, "a").unwrap();
     assert_eq!(a_span.byte_start, 0);
     assert_eq!(&table_src[a_span.byte_range()], table_src.trim_end());
+}
+
+fn deep_object_chain(containers: usize) -> Doc<'static> {
+    let mut b = DocBuilder::new();
+    for i in 0..containers {
+        b.begin_object().unwrap();
+        if i + 1 < containers {
+            b.key(b"a").unwrap();
+        }
+    }
+    b.key(b"x").unwrap();
+    b.int(1).unwrap();
+    for _ in 0..containers {
+        b.end_object().unwrap();
+    }
+    b.finish().unwrap()
+}
+
+#[test]
+fn docmut_prepared_empty_containers_respect_depth_limit() {
+    let deep = deep_object_chain(128);
+    let deepest_id = 127u32; // 128th object (depth 128)
+    let mut m = deep.to_mut().unwrap();
+
+    // Replacing the leaf inside the depth-128 container with an empty
+    // container would create depth 129 and must fail.
+    assert_eq!(
+        m.set(deepest_id, 0, Value::Array(vec![]))
+            .unwrap_err()
+            .code(),
+        ErrorCode::DepthLimit
+    );
+    assert_eq!(
+        m.insert(deepest_id, b"y", Value::Object(vec![]))
+            .unwrap_err()
+            .code(),
+        ErrorCode::DepthLimit
+    );
+    let path = format!("{}.x", vec!["a"; 127].join("."));
+    assert_eq!(
+        m.set_path(&path, Value::Array(vec![])).unwrap_err().code(),
+        ErrorCode::DepthLimit
+    );
+    // Failed operations left the document valid at depth 128.
+    m.as_doc().validate().unwrap();
+    assert_eq!(m.as_doc().root().get_path(&path).unwrap().as_i64(), Some(1));
+
+    // Equivalent scalar writes and push continue to work.
+    m.set(deepest_id, 0, Value::Int(2)).unwrap();
+    m.insert(deepest_id, b"z", Value::Int(3)).unwrap();
+    m.set_path(&path, Value::Int(4)).unwrap();
+    m.as_doc().validate().unwrap();
+    assert_eq!(m.as_doc().root().get_path(&path).unwrap().as_i64(), Some(4));
+
+    // Scalar container creation one level shallower is allowed (depth 128).
+    let mut shallow = deep_object_chain(127).to_mut().unwrap();
+    let shallow_id = 126u32;
+    shallow.set(shallow_id, 0, Value::Array(vec![])).unwrap();
+    shallow.as_doc().validate().unwrap();
+
+    // Push path already checks depth; confirm parity.
+    let mut p = deep.to_mut().unwrap();
+    let _ = p.push(deepest_id, Value::Int(1)); // type mismatch: object parent
+    assert_eq!(
+        p.push(deepest_id, Value::Int(1)).unwrap_err().code(),
+        ErrorCode::TypeMismatch
+    );
+}
+
+#[test]
+fn dictionary_scratch_is_bounded_and_counted_in_derived_limits() {
+    use crate::common::{encode_varint, push_int_v2, raw_fhbin};
+    let mut dict = Vec::new();
+    encode_varint(40, &mut dict);
+    for i in 0..40 {
+        let k = format!("dict_key_{i:02}");
+        encode_varint(k.len() as u64, &mut dict);
+        dict.extend_from_slice(k.as_bytes());
+    }
+    let mut node = Vec::new();
+    push_int_v2(&mut node, 1);
+    let raw = raw_fhbin(0x01, &node, &dict, &[]);
+
+    // keys table 40*8 = 320; dict validation scratch 40*24 = 960.
+    let too_small = DecodeLimits {
+        max_nodes: 1,
+        max_keys: 40,
+        max_alloc_bytes: 320 + 960 - 1,
+    };
+    assert_eq!(
+        decode_with_limits(&raw, too_small).unwrap_err().code(),
+        ErrorCode::LimitExceeded
+    );
+    let enough = DecodeLimits {
+        max_nodes: 1,
+        max_keys: 40,
+        max_alloc_bytes: 320 + 960,
+    };
+    assert!(decode_with_limits(&raw, enough).is_ok());
+
+    // Derived limits from a wide document include both wide-object and
+    // dictionary-scratch worst-case budgets.
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    for i in 0..40 {
+        b.key(format!("key_{i:02}")).unwrap();
+        b.int(i).unwrap();
+    }
+    b.end_object().unwrap();
+    let doc = b.finish().unwrap();
+    let bytes = doc.encode_fhbin().unwrap();
+    let mem = doc.memory_usage();
+    let limits = DecodeLimits::from_memory_usage(&mem);
+    let base = mem.node_storage_bytes + mem.key_table_bytes;
+    assert!(limits.max_alloc_bytes >= base + 480 + 40 * 24);
+    assert_eq!(decode_with_limits(&bytes, limits).unwrap(), doc);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_scratch_is_bounded_during_escaped_string_and_key_parsing() {
+    let n_escapes = if cfg!(miri) { 1_000 } else { 100_000 };
+    let escapes = "\\n".repeat(n_escapes);
+    let src = format!("{{\"k\":\"{escapes}\"}}");
+    let limits = DecodeLimits {
+        max_nodes: 10,
+        max_keys: 10,
+        max_alloc_bytes: 1024,
+    };
+    assert_eq!(
+        Doc::from_json_with_limits(&src, limits).unwrap_err().code(),
+        ErrorCode::LimitExceeded
+    );
+    let key_src = format!("{{\"{escapes}\":1}}");
+    assert_eq!(
+        Doc::from_json_with_limits(&key_src, limits)
+            .unwrap_err()
+            .code(),
+        ErrorCode::LimitExceeded
+    );
+    // A limit sufficient for the escaped payload still succeeds.
+    assert!(Doc::from_json_with_limits(
+        &src,
+        DecodeLimits {
+            max_nodes: 10,
+            max_keys: 10,
+            max_alloc_bytes: 4 * 1024 * 1024,
+        }
+    )
+    .is_ok());
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_limits_reject_oversized_input_before_parsing() {
+    let big_len = if cfg!(miri) { 8_000 } else { 1_000_000 };
+    let big = format!("a = \"{}\"\n", "x".repeat(big_len));
+    let limits = DecodeLimits {
+        max_nodes: 10,
+        max_keys: 10,
+        max_alloc_bytes: 1024,
+    };
+    assert_eq!(
+        Doc::from_toml_with_limits(&big, limits).unwrap_err().code(),
+        ErrorCode::LimitExceeded
+    );
+    // Syntax errors on small inputs still take priority over limit checks.
+    assert_eq!(
+        Doc::from_toml_with_limits(
+            "a = \n",
+            DecodeLimits {
+                max_nodes: 1,
+                max_keys: 1,
+                max_alloc_bytes: 16,
+            }
+        )
+        .unwrap_err()
+        .code(),
+        ErrorCode::InvalidSyntax
+    );
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_dotted_inline_tables_have_source_spans() {
+    let src = "x = { a.b = 1 }\n";
+    let (doc, map) = Doc::from_toml_with_source(src).unwrap();
+    let a = map
+        .span_by_path(&doc, "x.a")
+        .expect("dotted inline table x.a must have span");
+    assert!(a.byte_end > a.byte_start);
+    assert!(src[a.byte_range()].contains("a.b = 1"));
+    assert_eq!(a.start().line, 1);
+
+    let nested = "x = { a = { b.c = 2 } }\n";
+    let (doc, map) = Doc::from_toml_with_source(nested).unwrap();
+    let b = map
+        .span_by_path(&doc, "x.a.b")
+        .expect("nested dotted inline table must have span");
+    assert!(b.byte_end > b.byte_start);
+    assert!(nested[b.byte_range()].contains("b.c = 2"));
+
+    let arr = "arr = [{ a.b = 1 }]\n";
+    let (doc, map) = Doc::from_toml_with_source(arr).unwrap();
+    let a = map
+        .span_by_path(&doc, "arr[0].a")
+        .expect("inline table inside array must have span");
+    assert!(a.byte_end > a.byte_start);
+    assert!(arr[a.byte_range()].contains("a.b = 1"));
+}
+
+#[test]
+fn diff_to_bytes_preserves_raw_bytes_and_duplicate_keys() {
+    let text_doc = |bytes: &[u8]| {
+        let mut b = DocBuilder::new();
+        b.text_bytes(bytes).unwrap();
+        b.finish().unwrap()
+    };
+    let d_ff = text_doc(&[0xff]);
+    let d_fe = text_doc(&[0xfe]);
+    let d_fd = text_doc(&[0xfd]);
+    let bytes1 = diff(&d_ff, &d_fe).to_bytes();
+    let bytes2 = diff(&d_ff, &d_fd).to_bytes();
+    assert_ne!(bytes1, bytes2);
+    assert_eq!(bytes1, diff(&d_ff, &d_fe).to_bytes());
+
+    let dup_old = Value::Object(vec![
+        (b"a".to_vec(), Value::Int(1)),
+        (b"a".to_vec(), Value::Int(2)),
+    ]);
+    let dup_new1 = Value::Object(vec![
+        (b"a".to_vec(), Value::Int(1)),
+        (b"a".to_vec(), Value::Int(3)),
+    ]);
+    let dup_new2 = Value::Object(vec![
+        (b"a".to_vec(), Value::Int(1)),
+        (b"a".to_vec(), Value::Int(4)),
+    ]);
+    let make_diff = |old: Value, new: Value| Diff {
+        entries: vec![DiffEntry {
+            kind: DiffKind::Changed,
+            pointer: "/k".into(),
+            old: Some(old),
+            new: Some(new),
+        }],
+    };
+    let b1 = make_diff(dup_old.clone(), dup_new1).to_bytes();
+    let b2 = make_diff(dup_old, dup_new2).to_bytes();
+    assert_ne!(b1, b2);
+
+    let invalid_old = Value::TextBytes(vec![0xff]);
+    let invalid_new = Value::TextBytes(vec![0xfe]);
+    let b_invalid = make_diff(invalid_old, invalid_new).to_bytes();
+    assert_ne!(
+        b_invalid,
+        make_diff(Value::TextBytes(vec![0xff]), Value::TextBytes(vec![0xfd])).to_bytes()
+    );
+}
+
+#[test]
+fn patch_and_defaults_reject_duplicate_object_keys() {
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    b.key(b"k").unwrap();
+    b.int(1).unwrap();
+    b.end_object().unwrap();
+    let old = b.finish().unwrap();
+    let dup = Value::Object(vec![
+        (b"a".to_vec(), Value::Int(1)),
+        (b"a".to_vec(), Value::Int(2)),
+    ]);
+    let patch = Patch {
+        ops: vec![PatchOp::Replace {
+            pointer: "/k".into(),
+            old: Value::Int(1),
+            new: dup.clone(),
+        }],
+    };
+    assert_eq!(
+        patch.validate(&old).unwrap_err().code(),
+        ErrorCode::DuplicateKey
+    );
+    assert_eq!(
+        patch.apply(&old).unwrap_err().code(),
+        ErrorCode::DuplicateKey
+    );
+    // Nested duplicate keys are rejected recursively.
+    let nested = Value::Object(vec![(
+        b"n".to_vec(),
+        Value::Object(vec![
+            (b"x".to_vec(), Value::Int(1)),
+            (b"x".to_vec(), Value::Int(2)),
+        ]),
+    )]);
+    let patch2 = Patch {
+        ops: vec![PatchOp::Replace {
+            pointer: "/k".into(),
+            old: Value::Int(1),
+            new: nested,
+        }],
+    };
+    assert_eq!(
+        patch2.apply(&old).unwrap_err().code(),
+        ErrorCode::DuplicateKey
+    );
+
+    #[cfg(feature = "schema")]
+    {
+        use fh_data::schema::Schema;
+        let schema = Schema::object(
+            vec![(b"a".to_vec(), Schema::any().with_default(dup))],
+            vec![],
+            true,
+        );
+        let mut eb = DocBuilder::new();
+        eb.begin_object().unwrap();
+        eb.end_object().unwrap();
+        let empty = eb.finish().unwrap();
+        assert_eq!(
+            schema.apply_defaults(&empty).unwrap_err().code(),
+            ErrorCode::DuplicateKey
+        );
+    }
 }

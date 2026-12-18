@@ -583,6 +583,18 @@ fn decode_into_impl<const LIMITED: bool>(
             return Err(Error::new(ErrorCode::InvalidStructure, dpos as u32));
         }
     }
+    if dict_flag && keys.len() > 32 && LIMITED {
+        let keys_bytes = keys
+            .capacity()
+            .saturating_mul(core::mem::size_of::<KeyRef>());
+        let dict_scratch = keys
+            .len()
+            .checked_mul(core::mem::size_of::<(u64, &[u8])>())
+            .ok_or_else(|| Error::simple(ErrorCode::LimitExceeded))?;
+        if keys_bytes.saturating_add(dict_scratch) > limits.max_alloc_bytes {
+            return Err(Error::simple(ErrorCode::LimitExceeded));
+        }
+    }
     let dict_unique = if dict_flag && keys.len() > 1 {
         dict_entries_unique(input, &keys)
     } else {

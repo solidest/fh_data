@@ -446,7 +446,8 @@ fn json_schema_output_is_valid_json_for_special_values_and_raw_keys() {
     let raw_prop = props.get("~ff").expect("lossless raw key ~ff");
     assert_eq!(raw_prop["minimum"], serde_json::json!("NaN"));
     assert_eq!(raw_prop["maximum"], serde_json::json!("inf"));
-    let enum_prop = props.get("~0key").expect("lossless ~key");
+    // Valid UTF-8 keys and text keep ordinary JSON escaping (`~` unchanged).
+    let enum_prop = props.get("~key").expect("valid UTF-8 ~key unchanged");
     let values = enum_prop["enum"].as_array().unwrap();
     assert_eq!(
         values,
@@ -454,7 +455,7 @@ fn json_schema_output_is_valid_json_for_special_values_and_raw_keys() {
             serde_json::json!("NaN"),
             serde_json::json!("-inf"),
             serde_json::json!("inf"),
-            serde_json::json!("~0x"),
+            serde_json::json!("~x"),
             serde_json::json!("~ff"),
             serde_json::json!("~fe"),
         ]
@@ -463,8 +464,17 @@ fn json_schema_output_is_valid_json_for_special_values_and_raw_keys() {
     assert_eq!(
         parsed["required"],
         serde_json::json!(["~ff"]),
-        "required keys use the same lossless encoding"
+        "raw required key uses lossless encoding; valid keys stay unchanged"
     );
+
+    // Valid UTF-8 byte text (even containing ~) is emitted as ordinary JSON text.
+    let valid_bytes = Schema::enum_values(vec![
+        Value::TextBytes(b"a~b".to_vec()),
+        Value::Bytes(b"~raw".to_vec()),
+    ]);
+    let parsed_valid: serde_json::Value =
+        serde_json::from_str(&valid_bytes.to_json_schema()).unwrap();
+    assert_eq!(parsed_valid["enum"], serde_json::json!(["a~b", "~raw"]));
 
     // Ordinary text and schema structure remain standard JSON Schema.
     let simple = config_schema();

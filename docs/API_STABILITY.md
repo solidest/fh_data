@@ -63,7 +63,12 @@
 - 新增 `SourceMap::source_len()`（只读源码长度）。
 - 行为修复（无签名变更）：非 UTF-8 键 pointer 使用无损 `~xx` 编码；`PathStack` 相等只比较有效段；`SourceMap::line_col` 越界/非字符边界返回 `None`；`DocMemory::to_decode_limits` 计入宽对象 scratch 预算；`DocCursor::skip_children` 对标量 no-op；`Schema` 嵌套默认递归与 JSON Schema 输出合法化；宽对象 diff/merge 消除 O(m²)。公共 API 快照同步更新。
 
-## 6. 变更检查清单
+## 6. 0.4.2 评审修复补丁
+
+- 无公共 API 签名变更（公共 API 快照保持不变）。
+- 行为修复：DocMut prepared 空容器路径执行 128 层深度检查；解码字典去重 scratch 与 `to_decode_limits` 预算对齐；JSON 转义 scratch 追加前限额并计入容量；TOML 有限 `max_alloc_bytes` 下增加解析前输入字节上限；TOML 点号隐式内联表合成 SourceMap 区间；`Diff::to_bytes` 使用任意原始字节无损编码；Patch/apply_defaults 拒绝重复对象键（`DuplicateKey`）；Schema JSON Schema 仅对非法 UTF-8 原始字节使用 `~xx` 扩展，合法 UTF-8 文本/键普通转义。
+
+## 7. 变更检查清单
 
 - [ ] `python3 scripts/api_snapshot.py --update` 更新 `api/fh_data.api`
 - [ ] `python3 scripts/api_snapshot.py` 通过

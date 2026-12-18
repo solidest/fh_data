@@ -2,6 +2,54 @@
 
 All notable changes to `fh_data` are documented here.
 
+## 0.4.2 — 2026-12-18
+
+### Fixed
+
+- **DocMut prepared depth**: empty `Value::Array`/`Value::Object` fast paths
+  (`insert_prepared`, `set_prepared`, `set_path_prepared`) now enforce the
+  128-container ancestor depth limit via `check_prepared_depth`, returning
+  `DepthLimit` instead of producing an invalid depth-129 document.
+- **Dictionary scratch budget**: decoding a `KEY_DICT` with >32 entries now
+  checks `keys_bytes + keys.len() * size_of::<(u64, &[u8])>()` against
+  `max_alloc_bytes` before allocating the dedup scratch, and
+  `DocMemory::to_decode_limits` includes that worst-case dictionary scratch
+  budget alongside the wide-object scratch budget.
+- **JSON scratch limits**: `Parser::reserve_scratch` checks the remaining
+  `max_alloc_bytes` budget (with `scratch.capacity()`) before each escaped
+  chunk/char append and grows within budget via `reserve_exact`; unbounded
+  escaped strings/keys now fail immediately with `LimitExceeded` instead of
+  allocating megabytes first. `check_limits` accounts `scratch.capacity()`.
+- **TOML parser memory guard**: `from_toml_with_limits` applies a cheap
+  pre-parse input-byte ceiling `max_alloc_bytes * 2 + 4096` when
+  `max_alloc_bytes` is finite (parsing is not incremental; documented that a
+  finite `max_alloc_bytes` is required to bound parser memory), before
+  `toml_edit::ImDocument::parse`, in addition to exact conversion-time
+  node/key/aux limits.
+- **Dotted inline-table spans**: `Value::InlineTable` conversion now
+  synthesizes covering SourceMap ranges from member key/value spans
+  (`toml_inline_range`/`toml_value_range`), fixing missing spans for
+  `x = { a.b = 1 }`, nested dotted inline tables, and inline tables in arrays.
+- **Diff byte serialization**: `Diff::to_bytes` now uses a lossless value
+  encoding (raw Text/Bin bytes, sorted raw object keys with duplicates
+  preserved, canonical numeric normalization) instead of writing a sentinel
+  `0` when canonical encoding fails; distinct invalid-UTF-8 changes no longer
+  collapse to identical bytes.
+- **Duplicate keys in Patch/defaults**: `value_to_doc` recursively validates
+  `Value::Object` key uniqueness (O(m log m) for wide objects) and returns
+  `DuplicateKey`; `Patch::apply`/`validate` and `Schema::apply_defaults` can no
+  longer produce documents that fail `validate()`/encoding.
+- **Schema JSON Schema escaping**: valid UTF-8 `Value::Text`, property keys
+  and required keys use ordinary JSON escaping (`~` unchanged); only raw byte
+  values containing invalid UTF-8 use the documented lossless `~xx` extension
+  (with `~0` inside such non-UTF-8 byte strings).
+
+### Tests
+
+- Extended `tests/review_regressions.rs` (14 tests total) and `tests/schema.rs`
+  (9 tests) with regressions for every finding; added bounded JSON scratch
+  allocation assertion in `tests/refactor_alloc.rs`.
+
 ## 0.4.1 — 2026-12-18
 
 ### Fixed

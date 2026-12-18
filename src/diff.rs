@@ -122,6 +122,90 @@ fn node_eq<'a, 'b>(a: NodeView<'a>, b: NodeView<'b>) -> bool {
     }
 }
 
+fn ensure_value_object_keys_unique(entries: &[(Vec<u8>, Value)]) -> Result<()> {
+    let n = entries.len();
+    if n <= 1 {
+        return Ok(());
+    }
+    if n <= 32 {
+        for i in 0..n {
+            if entries[..i].iter().any(|(k, _)| k == &entries[i].0) {
+                return Err(Error::new(ErrorCode::DuplicateKey, i as u32));
+            }
+        }
+    } else {
+        let mut idx: Vec<(usize, &[u8])> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, (k, _))| (i, k.as_slice()))
+            .collect();
+        idx.sort_by(|a, b| a.1.cmp(b.1));
+        for w in idx.windows(2) {
+            if w[0].1 == w[1].1 {
+                return Err(Error::new(ErrorCode::DuplicateKey, w[1].0 as u32));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_diff_len(len: usize, out: &mut Vec<u8>) {
+    out.extend_from_slice(&(len as u64).to_le_bytes());
+}
+
+/// Deterministic lossless encoding for diff values: raw text/bin bytes are
+/// preserved without UTF-8 validation and object entries are sorted by raw key
+/// bytes while preserving duplicate keys (unlike canonical form, which rejects
+/// invalid UTF-8 and duplicate keys).
+fn write_diff_value(value: &Value, out: &mut Vec<u8>) {
+    match value {
+        Value::Null => out.push(0),
+        Value::Bool(false) => out.push(1),
+        Value::Bool(true) => out.push(2),
+        Value::Int(v) => {
+            out.push(3);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        Value::Dec(v) => {
+            out.push(4);
+            out.extend_from_slice(&crate::canonical::canonical_dec_bits(*v).to_le_bytes());
+        }
+        Value::Text(s) => {
+            out.push(5);
+            write_diff_len(s.len(), out);
+            out.extend_from_slice(s.as_bytes());
+        }
+        Value::TextBytes(b) => {
+            out.push(5);
+            write_diff_len(b.len(), out);
+            out.extend_from_slice(b);
+        }
+        Value::Bytes(b) => {
+            out.push(6);
+            write_diff_len(b.len(), out);
+            out.extend_from_slice(b);
+        }
+        Value::Array(items) => {
+            out.push(7);
+            write_diff_len(items.len(), out);
+            for item in items {
+                write_diff_value(item, out);
+            }
+        }
+        Value::Object(entries) => {
+            out.push(8);
+            write_diff_len(entries.len(), out);
+            let mut refs: Vec<&(Vec<u8>, Value)> = entries.iter().collect();
+            refs.sort_by(|a, b| a.0.cmp(&b.0));
+            for (k, v) in refs {
+                write_diff_len(k.len(), out);
+                out.extend_from_slice(k);
+                write_diff_value(v, out);
+            }
+        }
+    }
+}
+
 fn value_to_builder(value: &Value, b: &mut DocBuilder<'static>) -> Result<()> {
     match value {
         Value::Null => b.null(),
@@ -139,6 +223,7 @@ fn value_to_builder(value: &Value, b: &mut DocBuilder<'static>) -> Result<()> {
             b.end_array()
         }
         Value::Object(entries) => {
+            ensure_value_object_keys_unique(entries)?;
             b.begin_object()?;
             for (k, v) in entries {
                 b.key(k)?;
@@ -250,13 +335,7 @@ impl Diff {
                     None => out.push(0),
                     Some(v) => {
                         out.push(1);
-                        match value_to_doc(v) {
-                            Ok(doc) => match doc.canonical_bytes() {
-                                Ok(b) => out.extend_from_slice(&b),
-                                Err(_) => out.push(0),
-                            },
-                            Err(_) => out.push(0),
-                        }
+                        write_diff_value(v, &mut out);
                     }
                 }
             }

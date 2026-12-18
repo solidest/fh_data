@@ -323,10 +323,44 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
             .saturating_mul(core::mem::size_of::<crate::node::Node>())
             .saturating_add(keys.saturating_mul(8))
             .saturating_add(self.builder.aux.len())
-            .saturating_add(self.scratch.len());
+            .saturating_add(self.scratch.capacity());
         if logical > self.limits.max_alloc_bytes {
             return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
         }
+        Ok(())
+    }
+
+    /// Ensures capacity for `additional` scratch bytes before appending. Under
+    /// explicit limits this checks the remaining byte budget (including
+    /// retained scratch capacity) before any allocation, so unbounded escaped
+    /// strings cannot grow the scratch beyond `max_alloc_bytes`.
+    #[inline]
+    fn reserve_scratch(&mut self, additional: usize) -> Result<()> {
+        if !self.limited || additional == 0 {
+            return Ok(());
+        }
+        let len = self.scratch.len();
+        let need = len
+            .checked_add(additional)
+            .ok_or_else(|| Error::new(ErrorCode::LimitExceeded, self.pos as u32))?;
+        let cap = self.scratch.capacity();
+        if need <= cap {
+            return Ok(());
+        }
+        let base = self
+            .builder
+            .nodes
+            .len()
+            .saturating_mul(core::mem::size_of::<crate::node::Node>())
+            .saturating_add(self.builder.keys.len().saturating_mul(8))
+            .saturating_add(self.builder.aux.len());
+        let allowed = self.limits.max_alloc_bytes.saturating_sub(base);
+        if need > allowed {
+            return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
+        }
+        let desired = need.max(cap.saturating_mul(2)).max(16).min(allowed);
+        let target = desired.max(need);
+        self.scratch.reserve_exact(target - len);
         Ok(())
     }
 
@@ -530,6 +564,10 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
             match b {
                 b'"' => {
                     if escaped {
+                        let chunk_len = self.pos - chunk_start;
+                        if self.limited {
+                            self.reserve_scratch(chunk_len)?;
+                        }
                         self.scratch.push_str(&self.src[chunk_start..self.pos]);
                         self.pos += 1;
                         return Ok(JsonStr::Escaped);
@@ -540,6 +578,10 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
                 }
                 b'\\' => {
                     escaped = true;
+                    let chunk_len = self.pos - chunk_start;
+                    if self.limited {
+                        self.reserve_scratch(chunk_len)?;
+                    }
                     self.scratch.push_str(&self.src[chunk_start..self.pos]);
                     self.pos += 1;
                     let esc = match self.bytes.get(self.pos) {
@@ -583,6 +625,9 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
                         _ => return Err(self.err(ErrorCode::InvalidSyntax)),
                     };
                     chunk_start = self.pos;
+                    if self.limited {
+                        self.reserve_scratch(ch.len_utf8())?;
+                    }
                     self.scratch.push(ch);
                 }
                 0x00..=0x1F => return Err(self.err(ErrorCode::InvalidSyntax)),

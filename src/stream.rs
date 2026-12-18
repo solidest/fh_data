@@ -329,10 +329,15 @@ impl DocMemory {
         // largest possible wide object is bounded by the document's key
         // count, so include that worst-case scratch budget in `max_alloc_bytes`.
         let scratch_bytes = if self.key_count > 32 {
-            self.key_count
+            let wide = self
+                .key_count
                 .saturating_add(self.key_count / 2)
                 .max(8)
-                .saturating_mul(core::mem::size_of::<u64>())
+                .saturating_mul(core::mem::size_of::<u64>());
+            let dict = self
+                .key_count
+                .saturating_mul(core::mem::size_of::<(u64, &[u8])>());
+            wide.saturating_add(dict)
         } else {
             0
         };

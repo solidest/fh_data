@@ -4,7 +4,7 @@
 
 use crate::diag_path::valid_utf8_char_len;
 use crate::diagnostic::{Diagnostic, PathStack};
-use crate::diff::{node_to_value, value_eq};
+use crate::diff::{node_to_value, value_eq, value_to_doc};
 use crate::doc::{Doc, NodeView};
 use crate::error::{ErrorCode, Result};
 use crate::node::ValueTag;
@@ -166,33 +166,6 @@ impl Schema {
     }
 }
 
-fn value_to_builder(value: &Value, b: &mut crate::DocBuilder<'static>) -> Result<()> {
-    match value {
-        Value::Null => b.null(),
-        Value::Bool(v) => b.bool(*v),
-        Value::Int(v) => b.int(*v),
-        Value::Dec(v) => b.dec(*v),
-        Value::Text(v) => b.str(v),
-        Value::TextBytes(v) => b.text_bytes(v),
-        Value::Bytes(v) => b.bytes(v),
-        Value::Array(items) => {
-            b.begin_array()?;
-            for item in items {
-                value_to_builder(item, b)?;
-            }
-            b.end_array()
-        }
-        Value::Object(entries) => {
-            b.begin_object()?;
-            for (k, v) in entries {
-                b.key(k)?;
-                value_to_builder(v, b)?;
-            }
-            b.end_object()
-        }
-    }
-}
-
 impl Schema {
     /// Returns a copy of `doc` with schema defaults inserted for missing
     /// object properties (existing values are preserved; schema property order
@@ -200,9 +173,7 @@ impl Schema {
     pub fn apply_defaults(&self, doc: &Doc<'_>) -> Result<Doc<'static>> {
         let mut root = node_to_value(doc.root());
         apply_defaults_value(self, &mut root);
-        let mut b = crate::DocBuilder::new();
-        value_to_builder(&root, &mut b)?;
-        b.finish()
+        value_to_doc(&root)
     }
 }
 
@@ -604,10 +575,10 @@ fn json_escape(s: &str, out: &mut String) {
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-/// Encodes arbitrary bytes as a deterministic, lossless UTF-8 string for JSON
-/// output: valid UTF-8 scalar values are preserved, literal `~` becomes `~0`,
-/// and invalid UTF-8 bytes become lowercase `~xx` (injective on raw bytes).
-fn encode_bytes_lossless(bytes: &[u8]) -> String {
+/// Encodes bytes that are not valid UTF-8 for JSON output: valid UTF-8
+/// scalar values are preserved (with literal `~` escaped as `~0` only inside
+/// this non-UTF-8 byte string), and each invalid byte becomes lowercase `~xx`.
+fn encode_invalid_utf8_lossless(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     let mut i = 0usize;
     while i < bytes.len() {
@@ -630,9 +601,17 @@ fn encode_bytes_lossless(bytes: &[u8]) -> String {
     out
 }
 
+/// Writes raw bytes as a JSON string. Valid UTF-8 is emitted with ordinary
+/// JSON escaping (unchanged text/key); only byte strings containing invalid
+/// UTF-8 use the documented lossless `~xx` escape extension.
 fn write_json_bytes(bytes: &[u8], out: &mut String) {
-    let s = encode_bytes_lossless(bytes);
-    json_escape(&s, out);
+    match core::str::from_utf8(bytes) {
+        Ok(s) => json_escape(s, out),
+        Err(_) => {
+            let encoded = encode_invalid_utf8_lossless(bytes);
+            json_escape(&encoded, out);
+        }
+    }
 }
 
 fn dec_literal(v: f64) -> Option<&'static str> {
@@ -663,7 +642,7 @@ fn write_json_value(v: &Value, out: &mut String) {
             let _ = write!(out, "{i}");
         }
         Value::Dec(f) => write_dec_number_or_label(*f, out),
-        Value::Text(s) => write_json_bytes(s.as_bytes(), out),
+        Value::Text(s) => json_escape(s, out),
         Value::TextBytes(b) | Value::Bytes(b) => write_json_bytes(b, out),
         Value::Array(items) => {
             out.push('[');

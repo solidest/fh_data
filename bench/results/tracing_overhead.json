@@ -4,9 +4,9 @@
   "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
   "metrics": {
     "decode_typical": {
-      "op_ns": 32735.415,
-      "wrapper_ns": 0.931,
-      "overhead_pct": 0.002844,
+      "op_ns": 33083.75,
+      "wrapper_ns": 0.929,
+      "overhead_pct": 0.002808,
       "baseline_allocations": 3,
       "instrumented_allocations": 3,
       "baseline_allocated_bytes": 211840,
@@ -14,9 +14,9 @@
       "pass": true
     },
     "encode_typical": {
-      "op_ns": 33949.375,
-      "wrapper_ns": 0.935,
-      "overhead_pct": 0.002754,
+      "op_ns": 34206.04,
+      "wrapper_ns": 0.929,
+      "overhead_pct": 0.002716,
       "baseline_allocations": 6,
       "instrumented_allocations": 6,
       "baseline_allocated_bytes": 149484,
@@ -24,9 +24,9 @@
       "pass": true
     },
     "decode_ints_100k": {
-      "op_ns": 186657.5,
-      "wrapper_ns": 0.956,
-      "overhead_pct": 0.000512,
+      "op_ns": 164521.66,
+      "wrapper_ns": 0.975,
+      "overhead_pct": 0.000593,
       "baseline_allocations": 1,
       "instrumented_allocations": 1,
       "baseline_allocated_bytes": 1600016,
@@ -34,9 +34,9 @@
       "pass": true
     },
     "encode_ints_100k": {
-      "op_ns": 160992.5,
+      "op_ns": 169210.0,
       "wrapper_ns": 0.929,
-      "overhead_pct": 0.000577,
+      "overhead_pct": 0.000549,
       "baseline_allocations": 1,
       "instrumented_allocations": 1,
       "baseline_allocated_bytes": 1600080,
@@ -44,9 +44,9 @@
       "pass": true
     },
     "from_json_config": {
-      "op_ns": 1041.417,
-      "wrapper_ns": 0.929,
-      "overhead_pct": 0.089205,
+      "op_ns": 1053.271,
+      "wrapper_ns": 0.935,
+      "overhead_pct": 0.088771,
       "baseline_allocations": 9,
       "instrumented_allocations": 9,
       "baseline_allocated_bytes": 2944,
@@ -54,9 +54,9 @@
       "pass": true
     },
     "to_json_config": {
-      "op_ns": 1130.521,
-      "wrapper_ns": 1.044,
-      "overhead_pct": 0.092347,
+      "op_ns": 1134.896,
+      "wrapper_ns": 0.933,
+      "overhead_pct": 0.08221,
       "baseline_allocations": 1,
       "instrumented_allocations": 1,
       "baseline_allocated_bytes": 1122,
@@ -64,9 +64,9 @@
       "pass": true
     },
     "from_toml_config": {
-      "op_ns": 13403.125,
+      "op_ns": 13722.085,
       "wrapper_ns": 0.929,
-      "overhead_pct": 0.006931,
+      "overhead_pct": 0.00677,
       "baseline_allocations": 390,
       "instrumented_allocations": 263,
       "baseline_allocated_bytes": 67469,
@@ -74,9 +74,9 @@
       "pass": true
     },
     "to_toml_config": {
-      "op_ns": 1412.604,
+      "op_ns": 1417.833,
       "wrapper_ns": 0.929,
-      "overhead_pct": 0.065765,
+      "overhead_pct": 0.065523,
       "baseline_allocations": 8,
       "instrumented_allocations": 8,
       "baseline_allocated_bytes": 1647,
@@ -84,9 +84,9 @@
       "pass": true
     },
     "from_msgpack_config": {
-      "op_ns": 868.667,
+      "op_ns": 896.375,
       "wrapper_ns": 0.929,
-      "overhead_pct": 0.106945,
+      "overhead_pct": 0.10364,
       "baseline_allocations": 9,
       "instrumented_allocations": 9,
       "baseline_allocated_bytes": 2944,
@@ -94,9 +94,9 @@
       "pass": true
     },
     "to_msgpack_config": {
-      "op_ns": 769.375,
-      "wrapper_ns": 0.929,
-      "overhead_pct": 0.120747,
+      "op_ns": 802.062,
+      "wrapper_ns": 0.944,
+      "overhead_pct": 0.117697,
       "baseline_allocations": 1,
       "instrumented_allocations": 1,
       "baseline_allocated_bytes": 700,

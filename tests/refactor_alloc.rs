@@ -274,3 +274,22 @@ fn toml_source_map_is_opt_in() {
     assert!(allocs_src > 0);
     assert!(bytes_src > allocs_plain);
 }
+
+#[cfg(feature = "json")]
+#[test]
+fn json_limit_bounds_scratch_allocation() {
+    let _g = lock();
+    let escapes = "\\n".repeat(100_000);
+    let src = format!("{{\"k\":\"{escapes}\"}}");
+    let limits = DecodeLimits {
+        max_nodes: 10,
+        max_keys: 10,
+        max_alloc_bytes: 1024,
+    };
+    let (res, _allocs, bytes) = measure(|| Doc::from_json_with_limits(&src, limits));
+    assert_eq!(res.unwrap_err().code(), ErrorCode::LimitExceeded);
+    assert!(
+        bytes < 16 * 1024,
+        "scratch grew beyond bounded budget: {bytes} bytes allocated"
+    );
+}

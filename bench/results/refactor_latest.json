@@ -2,17 +2,17 @@
   "diff_patch": {
     "diff_allocations": 11151,
     "diff_entries": 215,
-    "diff_entries_per_sec": 99095.091,
-    "diff_ns": 2169633.2,
+    "diff_entries_per_sec": 86644.929,
+    "diff_ns": 2481391.6,
     "nodes": 9001,
-    "patch_docs_per_sec": 4431.803,
-    "patch_ns": 225641.8,
+    "patch_docs_per_sec": 3981.554,
+    "patch_ns": 251158.2,
     "roundtrip_equal": true
   },
   "environment": {
     "arch": "aarch64",
     "cpu": "Apple M5 Max",
-    "fh_data_version": "0.4.1",
+    "fh_data_version": "0.4.2",
     "os": "macos",
     "profile": "bench/release: lto=thin, codegen-units=1, single-threaded",
     "rustc": "rustc 1.95.0 (59807616e 2026-04-14)"
@@ -23,20 +23,20 @@
     "json": {
       "map_memory_bytes": 287752,
       "node_count": 13503,
-      "overhead_ratio": 2.049,
-      "plain_parse_ns": 194000.0,
+      "overhead_ratio": 2.071,
+      "plain_parse_ns": 206375.0,
       "source_bytes": 156897,
       "spans": 13503,
-      "with_source_parse_ns": 397597.0
+      "with_source_parse_ns": 427500.0
     },
     "toml": {
       "map_memory_bytes": 247336,
       "node_count": 8402,
-      "overhead_ratio": 1.134,
-      "plain_parse_ns": 1749395.5,
+      "overhead_ratio": 1.179,
+      "plain_parse_ns": 1858646.0,
       "source_bytes": 107267,
       "spans": 8402,
-      "with_source_parse_ns": 1983187.5
+      "with_source_parse_ns": 2191708.0
     }
   },
   "stable_hash_streaming": {
@@ -47,8 +47,8 @@
     "one_shot_allocations": 2,
     "stream_allocated_bytes": 0,
     "stream_allocations": 0,
-    "throughput_gb_s": 0.345,
-    "write_doc_ns": 2607652.667
+    "throughput_gb_s": 0.32,
+    "write_doc_ns": 2814514.0
   },
   "streaming_access": {
     "cursor_allocations": 0,
@@ -71,20 +71,20 @@
     "node_count": 100001,
     "walk_allocated_bytes": 0,
     "walk_allocations": 0,
-    "walk_nodes_per_sec": 133013943.446,
-    "walk_ns": 751808.4
+    "walk_nodes_per_sec": 128695883.6,
+    "walk_ns": 777033.4
   },
   "wide_objects": {
     "diff_allocations": 2008,
     "diff_entries": 2,
-    "diff_entries_per_sec": 37075256.592,
-    "diff_ns": 53944.333,
+    "diff_entries_per_sec": 33379694.019,
+    "diff_ns": 59916.667,
     "diff_roundtrip_equal": true,
     "members": 2000,
     "merge_allocations": 10055,
     "merge_conflicts": 2000,
-    "merge_ns": 216979.5,
-    "merge_objects_per_sec": 4608.73,
+    "merge_ns": 236187.5,
+    "merge_objects_per_sec": 4233.924,
     "merge_order_preserved": true,
     "merge_origin_ok": true,
     "pass": true

@@ -177,6 +177,19 @@ MSRV 1.85 检查与 Miri/fuzz smoke 见发布前执行记录；`fuzz_smoke` 与�
 4. **`DecodeLimits::from_memory_usage` 语义**：映射为解码节点/键表预算（不含输入
    缓冲）；调用方若需限制总内存应额外按输入字节设置策略。
 
+## 7. 0.4.2 第二轮评审问题修复
+
+0.4.2 修复代码评审指出的 8 项问题（详见 CHANGELOG）：
+
+1. `DocMut` prepared 空容器路径执行 128 层深度检查（测试 `docmut_prepared_empty_containers_respect_depth_limit`）。
+2. FhBin 字典去重 scratch 分配前预算检查，并纳入 `to_decode_limits`（测试 `dictionary_scratch_is_bounded_and_counted_in_derived_limits`）。
+3. JSON 转义 scratch 追加前限额、容量计账（测试 `json_scratch_is_bounded_during_escaped_string_and_key_parsing` + 分配断言 `json_limit_bounds_scratch_allocation`）。
+4. TOML 有限 `max_alloc_bytes` 下解析前字节上限预检查并文档化非增量限制（测试 `toml_limits_reject_oversized_input_before_parsing`）。
+5. TOML 点号隐式内联表 SourceMap 区间合成（测试 `toml_dotted_inline_tables_have_source_spans`）。
+6. `Diff::to_bytes` 无损字节编码（测试 `diff_to_bytes_preserves_raw_bytes_and_duplicate_keys`）。
+7. `Patch`/`apply_defaults` 重复对象键返回 `DuplicateKey`（测试 `patch_and_defaults_reject_duplicate_object_keys`）。
+8. `Schema::to_json_schema` 合法 UTF-8 文本/键保持普通转义，仅非法 UTF-8 字节用 `~xx`（测试 `json_schema_output_is_valid_json_for_special_values_and_raw_keys` 更新）。
+
 *报告结束。*
 
 ## 6. 0.4.1 评审问题修复记录
