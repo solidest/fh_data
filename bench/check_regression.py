@@ -15,6 +15,9 @@ Checks:
    checked against bench/results/formats_baseline.json: fixed-corpus checksums
    must match, parse/generate throughput must not regress beyond 30%, and
    allocation counts must stay within baseline + 2.
+5. Tracing overhead artifact (bench/results/tracing_overhead.json): no-subscriber
+   hot-path overhead must be <= 1% for every metric and allocation counts/bytes
+   must not exceed the pre-tracing baseline revision.
 
 Exit status is non-zero if any check fails.
 """
@@ -30,6 +33,7 @@ EIDATA_CURRENT = ROOT / "bench/results/eidata_compare.json"
 EIDATA_BASELINE = ROOT / "bench/results/eidata_compare_baseline.json"
 FORMATS_CURRENT = ROOT / "bench/results/formats_latest.json"
 FORMATS_BASELINE = ROOT / "bench/results/formats_baseline.json"
+TRACING_OVERHEAD = ROOT / "bench/results/tracing_overhead.json"
 TOLERANCE = 0.08
 FORMAT_MIN_THROUGHPUT_FRACTION = 0.70
 FORMAT_ALLOC_SLACK = 2
@@ -223,6 +227,65 @@ def print_format_summary(current: dict, baseline: dict) -> None:
             except (KeyError, TypeError):
                 pass
 
+
+def check_tracing_overhead(data: dict, failures: list[str]) -> None:
+    required = [
+        "decode_typical",
+        "encode_typical",
+        "decode_ints_100k",
+        "encode_ints_100k",
+        "from_json_config",
+        "to_json_config",
+        "from_toml_config",
+        "to_toml_config",
+        "from_msgpack_config",
+        "to_msgpack_config",
+    ]
+    metrics = data.get("metrics", {})
+    for name in required:
+        m = metrics.get(name)
+        if not isinstance(m, dict):
+            failures.append(f"tracing overhead gate: missing metric {name!r}")
+            continue
+        pct = m.get("overhead_pct")
+        if not isinstance(pct, (int, float)) or pct > 1.0:
+            failures.append(
+                f"tracing overhead gate: {name} overhead {pct}% > 1%"
+            )
+        b_alloc = m.get("baseline_allocations")
+        i_alloc = m.get("instrumented_allocations")
+        b_bytes = m.get("baseline_allocated_bytes")
+        i_bytes = m.get("instrumented_allocated_bytes")
+        if (
+            not isinstance(b_alloc, (int, float))
+            or not isinstance(i_alloc, (int, float))
+            or i_alloc > b_alloc
+        ):
+            failures.append(
+                f"tracing overhead gate: {name} allocations {b_alloc} -> {i_alloc}"
+            )
+        if (
+            not isinstance(b_bytes, (int, float))
+            or not isinstance(i_bytes, (int, float))
+            or i_bytes > b_bytes
+        ):
+            failures.append(
+                f"tracing overhead gate: {name} allocated bytes {b_bytes} -> {i_bytes}"
+            )
+    if data.get("pass") is False:
+        failures.append("tracing overhead gate: report pass=false")
+
+
+def print_tracing_summary(data: dict) -> None:
+    print("Tracing no-subscriber overhead gate:")
+    for name, m in data.get("metrics", {}).items():
+        print(
+            f"  {name:24s} op={m.get('op_ns', 0):.1f} ns "
+            f"wrapper={m.get('wrapper_ns', 0):.3f} ns "
+            f"overhead={m.get('overhead_pct', 0):.4f}% "
+            f"alloc {m.get('baseline_allocations')}->{m.get('instrumented_allocations')}"
+        )
+
 def main() -> int:
     skip_eidata = "--skip-eidata" in sys.argv[1:]
     if not LATEST.exists():
@@ -257,6 +320,14 @@ def main() -> int:
         fbase = load(FORMATS_BASELINE)
         check_formats(fcur, fbase, failures)
         print_format_summary(fcur, fbase)
+    if not TRACING_OVERHEAD.exists():
+        failures.append(
+            f"tracing overhead gate: missing {TRACING_OVERHEAD}; run `python3 bench/tracing_overhead.py` first."
+        )
+    else:
+        tov = load(TRACING_OVERHEAD)
+        check_tracing_overhead(tov, failures)
+        print_tracing_summary(tov)
     if failures:
         print("REGRESSION CHECK FAILED:")
         for f in failures:

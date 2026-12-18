@@ -2,7 +2,7 @@
 
 All notable changes to `fh_data` are documented here.
 
-## Unreleased
+## 0.3.0 — 2026-12-18
 
 ### Added
 
@@ -44,6 +44,16 @@ All notable changes to `fh_data` are documented here.
 
 ### Added (continued)
 
+- Unified `tracing` fault-tracing baseline (FastHIL ARCHITECTURE §8.11 / ADR 0003):
+  required `tracing = "0.1"` + `getrandom = "0.4"` dependencies (no subscriber
+  bundled, no global subscriber init, no stdout/stderr logging); `trace`-level
+  spans `fh_data.decode`/`encode`/`from_json`/`to_json`/`from_toml`/`to_toml`/
+  `from_msgpack`/`to_msgpack` with `fh.trace_id`/`fh.span_id`/
+  `fh.parent_span_id`/`fh.trace_flags` fields; error/warn events with
+  `code`/`pos`/`operation`/`format`/`bytes`; public `TraceContext` +
+  `with_trace_context` injection; no-subscriber fast path and <=1% overhead /
+  no-allocation benchmark gate (`bench/tracing_overhead.py`,
+  `bench/results/tracing_overhead.json`, `bench/check_regression.py`).
 - External format resource limits: `Doc::from_json_with_limits`,
   `from_json_slice_with_limits`, `from_json_owned_with_limits`,
   `from_msgpack_with_limits`, `from_msgpack_owned_with_limits`,

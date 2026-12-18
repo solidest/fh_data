@@ -77,6 +77,7 @@ mod num;
 mod path;
 #[cfg(feature = "serde")]
 mod serde_impl;
+mod trace;
 mod validate;
 mod value;
 
@@ -93,4 +94,5 @@ pub use num::{
     format_f64, format_i64, parse_f64, parse_f64_bytes, parse_i64, parse_i64_bytes, write_f64,
     write_i64,
 };
+pub use trace::{with_trace_context, TraceContext};
 pub use value::Value;

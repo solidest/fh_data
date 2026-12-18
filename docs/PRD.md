@@ -4,10 +4,10 @@
 |---|---|
 | 文档名称 | fh_data —— 高性能通用文档数据树库产品需求文档 |
 | 产品/库名称 | **fh_data** |
-| 文档版本 | v2.3 |
+| 文档版本 | v2.4 |
 | 状态 | 生效 |
-| 日期 | 2026-12-16 |
-| 关联文档 | `README.md`、`docs/DESIGN.md`、`docs/FHBIN_SPEC.md`、`docs/UPGRADE.md` |
+| 日期 | 2026-12-18 |
+| 关联文档 | `README.md`、`docs/DESIGN.md`、`docs/FHBIN_SPEC.md`、`docs/UPGRADE.md`、`docs/adr/0003-tracing-baseline.md` |
 | 核心定位 | 面向无 schema 文档数据的高性能存储、访问、编辑与二进制编解码库 |
 | 实现语言 | 纯 Rust |
 | 二进制格式 | **FhBin** |
@@ -21,6 +21,7 @@
 | v2.1 | 2026-12-16 | 去掉实测结果对照；新增与主流高性能 MessagePack 库的性能对照需求与验收口径 |
 | v2.2 | 2026-12-16 | FhBin 升级为 version 2 且为唯一格式（移除 v1 兼容）；新增可选解码资源限制（DecodeLimits）与短 tag 规范化要求 |
 | v2.3 | 2026-12-16 | 新增 JSON / TOML / MessagePack 格式支持 API 需求、映射与验收标准；默认构建包含三类格式 API；配套升级方案见 `docs/UPGRADE.md` |
+| v2.4 | 2026-12-18 | 接入 FastHIL 统一 `tracing` 故障追溯基线（FR-10 / AC-13）；`tracing`/`getrandom` 成为必需基础依赖，调整默认 feature 零依赖表述；新增 TraceContext 注入与 ≤1% 无 subscriber 开销门禁 |
 
 ---
 
@@ -234,13 +235,13 @@
 2. 该能力定位为互操作路径，**不作为性能关键路径**；性能敏感场景使用原生接口与 FhBin。通用 serde 与 JSON / TOML / MessagePack 格式 API 共享值映射与错误约定。
 3. 反序列化产出 owned 文档；支持标量根、空容器、深层嵌套与转义键。
 4. 字节串由 `Deserialize` 正确接收；在文本类格式转换中可能出现有损表示需明确文档说明。
-5. 通过 `default-features = false` 且不启用任何格式/serde feature 时无额外第三方依赖，不影响核心库功能与性能。
+5. 通过 `default-features = false` 且不启用任何格式/serde feature 时不含格式/serde 第三方依赖（仍保留必需的 `tracing` 故障追溯基础依赖），不影响核心库功能与性能。
 
 ### FR-09 JSON / TOML / MessagePack 格式支持 API（P1，默认启用）
 
 **能力要求**
 
-1. **默认构建必须包含 JSON / TOML / MessagePack 三类格式支持 API**：`default = ["formats"]`，`formats = ["json", "toml", "msgpack"]`，各格式 feature 依赖 `serde` 与对应格式适配依赖。可通过 `default-features = false`（或关闭默认 feature）按需排除格式依赖，此时不得引入额外第三方依赖且不影响核心 API、FhBin 编码结果与核心性能。
+1. **默认构建必须包含 JSON / TOML / MessagePack 三类格式支持 API**：`default = ["formats"]`，`formats = ["json", "toml", "msgpack"]`，各格式 feature 依赖 `serde` 与对应格式适配依赖。可通过 `default-features = false`（或关闭默认 feature）按需排除格式/serde 依赖，此时不得引入额外格式/serde 第三方依赖（必需的 `tracing` 基础依赖除外）且不影响核心 API、FhBin 编码结果与核心性能。
 2. 每种格式同时提供导入（解析为 `Doc`）与导出（从 `Doc` 生成），并支持借用输入与自有输入形式。
 3. 所有格式 API 统一返回 `Result<T, Error>`，复用现有错误模型并扩展明确错误类别；错误轻量、携带位置、无堆分配。格式错误类别约定：
    - JSON：语法错误 `InvalidSyntax`、重复键 `DuplicateKey`、整数溢出 `ParseIntOverflow`、浮点范围 `NumberOutOfRange`、非法 UTF-8 `InvalidUtf8`、不可表示值 `UnsupportedValue`；
@@ -278,6 +279,15 @@
 2. 无法表示的值必须返回明确错误，不得静默替换、丢弃或产生有损转换。
 3. 格式解析器对任意畸形输入不得 panic、越界或无限循环；截断、非法长度、超深嵌套等返回错误。
 4. 格式 API 性能与核心 FhBin 性能分开评估：默认构建虽包含格式依赖，但核心 FhBin/访问/构造指标不得因格式能力退化；JSON 与 MessagePack 优先支持零拷贝路径，并按阶段记录格式基准。
+
+### FR-10 统一 `tracing` 故障追溯基线（P1，默认启用且不可关闭）
+
+1. `tracing = "0.1"`（及根 trace ID 生成所需 `getrandom = "0.4"`）作为必需基础依赖，默认编译即启用，不通过可选 feature 关闭；库不依赖 `tracing-subscriber`/exporter，不初始化全局 subscriber，不直接写 stdout/stderr，不自建日志抽象。
+2. 无 subscriber 时所有埋点为零输出 no-op，无后台线程/初始化；热路径仅使用 `trace` 级 Span 与 `tracing::span_enabled!` 快速路径，字段使用静态/借用值（栈上十六进制缓冲），无新增堆分配，无 subscriber 额外开销 ≤1% 并纳入基准门禁。
+3. Span 命名 `<crate>.<operation>`：`fh_data.decode`、`fh_data.encode`、`fh_data.from_json`、`fh_data.to_json`、`fh_data.from_toml`、`fh_data.to_toml`、`fh_data.from_msgpack`、`fh_data.to_msgpack`。
+4. Span 字段统一：`fh.trace_id`（32 位小写十六进制字符串，逻辑 u128）、`fh.span_id`（16 位小写十六进制字符串，逻辑 u64）、`fh.parent_span_id`（16 位小写十六进制，可选）、`fh.trace_flags`（u8，bit0=sampled）；有上级上下文时继承 `trace_id`/`trace_flags` 并记录 `parent_span_id`，无上级生成非零根标识。
+5. 提供 `TraceContext` 与 `with_trace_context` 供上层注入当前 25 字节 trace context；嵌套调用自动继承，线程局部作用域可嵌套并恢复。
+6. 解码/编码/格式/限制错误在返回前于当前 Span 内输出 `warn`/`error` 级事件（target `fh_data`，消息 `fh_data.error`），字段含 `code`、可选 `pos`、`operation`、`format`、可选 `bytes`；不构造格式化字符串分配；保持 `Result<_, Error>` 语义、错误码与位置不变。
 
 ---
 
@@ -401,7 +411,8 @@
 | AC-09 | 内存与规模 | 大对象无显著复杂度退化；超过 4 GiB 或深度 128 的输入返回错误。 |
 | AC-10 | serde | 默认构建启用时 Serialize/Deserialize 往返正确；`default-features = false` 且不启用格式/serde feature 时无额外依赖与性能影响。 |
 | AC-11 | 文档一致 | README、PRD、DESIGN、UPGRADE 与实现能力一致；不支持项明确列出。 |
-| AC-12 | 格式支持 API | 默认构建包含 JSON/TOML/MessagePack 三类导入导出 API 且映射/错误/边界符合 FR-09；畸形输入不 panic；`--no-default-features` 下核心零第三方依赖且核心性能不退化；feature 矩阵测试通过。 |
+| AC-12 | 格式支持 API | 默认构建包含 JSON/TOML/MessagePack 三类导入导出 API 且映射/错误/边界符合 FR-09；畸形输入不 panic；`--no-default-features` 下不含格式/serde 第三方依赖（仅保留 tracing 基础依赖）且核心性能不退化；feature 矩阵测试通过。 |
+| AC-13 | 统一 tracing 基线 | 默认依赖 `tracing`（必需、不可关闭），无 subscriber no-op 无全局初始化；Span 名称/级别/字段契约与 TraceContext 继承测试通过；错误事件含稳定字段且无格式化分配；无 subscriber 额外开销 ≤1% 且无新增堆分配并纳入基准门禁；与 `fh_rpc` 十六进制字段口径一致。 |
 
 ---
 
@@ -429,7 +440,7 @@
 | M3 | 编辑与构造器 | 编辑语义、freeze、复用与吞吐达标 |
 | M4 | 数值、比较、可选 serde | 功能验收通过 |
 | M5 | 性能调优与基准门禁 | 第 6 章指标达成或偏差受控 |
-| M6 | JSON / TOML / MessagePack 格式 API | 默认构建包含三类格式 API 与依赖；导入导出、值映射与错误规则测试通过；`--no-default-features` 无格式依赖 |
+| M6 | JSON / TOML / MessagePack 格式 API | 默认构建包含三类格式 API 与依赖；导入导出、值映射与错误规则测试通过；`--no-default-features` 无格式/serde 依赖（保留 tracing 基础依赖） |
 | M7 | 格式性能与加固 | JSON / MessagePack 零拷贝与格式基准完成；畸形输入与 feature 矩阵测试通过 |
 
 ---
@@ -444,7 +455,7 @@
 | 多格式 serde 语义差异 | 明确 serde 为互操作路径，非性能路径；文档标注限制 |
 | 无 schema 数据缺少约束 | 提供结构校验接口与明确错误类型 |
 | 外部格式表达能力限制（TOML 无 Null/根必须表、JSON/TOML 无 Bin 等） | 明确映射规则与显式错误，禁止静默有损转换 |
-| 格式依赖进入默认构建增加依赖面/构建时间 | 格式模块隔离、支持 `default-features = false` 裁剪为核心零依赖，核心基准门禁检查 |
+| 格式依赖进入默认构建增加依赖面/构建时间 | 格式模块隔离、支持 `default-features = false` 裁剪格式/serde 依赖（保留 tracing 基础依赖），核心基准门禁检查 |
 | 多格式语义漂移 | 统一值映射表与共享测试集，文档与实现同步 |
 
 **已决问题**（详见 `docs/DESIGN.md` 第 12 章）

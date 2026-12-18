@@ -316,7 +316,9 @@ fn write_scalar_record(
     Ok(())
 }
 
+#[inline(always)]
 pub(crate) fn encode_new(view: View<'_>, root: NodeId) -> Result<Vec<u8>> {
+    let _span = crate::trace::span_encode();
     // Size the output buffer from both node-count and available byte payload
     // so string-heavy documents and wide inline-key objects do not reallocate
     // mid-encode. `aux` is the copied payload when a borrowed source is mixed
@@ -350,16 +352,23 @@ pub(crate) fn encode_new(view: View<'_>, root: NodeId) -> Result<Vec<u8>> {
         .saturating_add(view.nodes.len().saturating_mul(4))
         .saturating_add(64);
     let mut out = Vec::with_capacity(node_est.max(data_est));
-    encode_inner(view, root, &mut out)?;
-    Ok(out)
+    let res = match encode_inner(view, root, &mut out) {
+        Ok(()) => Ok(out),
+        Err(e) => Err(e),
+    };
+    crate::trace::record_result("encode", "fhbin", None, &res);
+    res
 }
 
+#[inline(always)]
 pub(crate) fn encode_into(view: View<'_>, root: NodeId, out: &mut Vec<u8>) -> Result<()> {
+    let _span = crate::trace::span_encode();
     out.clear();
     let res = encode_inner(view, root, out);
     if res.is_err() {
         out.clear();
     }
+    crate::trace::record_result("encode", "fhbin", None, &res);
     res
 }
 

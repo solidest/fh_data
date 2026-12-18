@@ -36,24 +36,29 @@ impl Doc<'static> {
     /// );
     /// ```
     pub fn from_toml_with_limits(src: &str, limits: DecodeLimits) -> Result<Doc<'static>> {
-        check_input_len(src.len())?;
-        let max_depth = check_toml_depth(src)?;
-        if max_depth > DEEP_PARSE_THRESHOLD {
-            // The `toml` crate's recursive parser/deserializer uses large stack
-            // frames for deeply nested inline tables; run deep documents on a
-            // dedicated large stack so callers with small thread stacks are safe.
-            std::thread::scope(|scope| {
-                let handle = std::thread::Builder::new()
-                    .stack_size(16 * 1024 * 1024)
-                    .spawn_scoped(scope, move || parse_toml_owned(src, limits))
-                    .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?;
-                handle
-                    .join()
-                    .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?
-            })
-        } else {
-            parse_toml_owned(src, limits)
-        }
+        let _span = crate::trace::span_from_toml();
+        let res = (|| {
+            check_input_len(src.len())?;
+            let max_depth = check_toml_depth(src)?;
+            if max_depth > DEEP_PARSE_THRESHOLD {
+                // The `toml` crate's recursive parser/deserializer uses large stack
+                // frames for deeply nested inline tables; run deep documents on a
+                // dedicated large stack so callers with small thread stacks are safe.
+                std::thread::scope(|scope| {
+                    let handle = std::thread::Builder::new()
+                        .stack_size(16 * 1024 * 1024)
+                        .spawn_scoped(scope, move || parse_toml_owned(src, limits))
+                        .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?;
+                    handle
+                        .join()
+                        .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?
+                })
+            } else {
+                parse_toml_owned(src, limits)
+            }
+        })();
+        crate::trace::record_result("from_toml", "toml", Some(src.len()), &res);
+        res
     }
 }
 
@@ -108,16 +113,21 @@ impl Doc<'_> {
     /// assert_eq!(doc.to_toml_string().unwrap(), "a = 1\n");
     /// ```
     pub fn to_toml_string(&self) -> Result<String> {
-        validate_unique(self)?;
-        let root = self.root();
-        if root.tag() != ValueTag::Object {
-            return Err(Error::simple(ErrorCode::UnsupportedType));
-        }
-        let mut out = String::new();
-        let mut path: Vec<&[u8]> = Vec::new();
-        write_table_body(root, &mut path, &mut out)?;
-        check_output_len(out.len())?;
-        Ok(out)
+        let _span = crate::trace::span_to_toml();
+        let res = (|| {
+            validate_unique(self)?;
+            let root = self.root();
+            if root.tag() != ValueTag::Object {
+                return Err(Error::simple(ErrorCode::UnsupportedType));
+            }
+            let mut out = String::new();
+            let mut path: Vec<&[u8]> = Vec::new();
+            write_table_body(root, &mut path, &mut out)?;
+            check_output_len(out.len())?;
+            Ok(out)
+        })();
+        crate::trace::record_result("to_toml", "toml", None, &res);
+        res
     }
 }
 

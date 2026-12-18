@@ -17,7 +17,7 @@
     "threads": "single-threaded",
     "uname": "Darwin baideMacBook-Pro.local 27.0.0 Darwin Kernel Version 27.0.0: Tue Aug 11 21:06:40 PDT 2026; root:xnu-13432.1.9~1/RELEASE_ARM64_T6050 arm64",
     "versions": {
-      "fh_data": "0.2.0",
+      "fh_data": "0.3.0",
       "rmp-serde": "1.3.1",
       "rmpv": "1.3.1",
       "serde_json": "1.0.157",
@@ -32,30 +32,30 @@
           "generate": {
             "allocated_bytes": 32640,
             "allocations": 8,
-            "ns_per_call": 8168.824,
-            "throughput_gb_s": 1.309
+            "ns_per_call": 9125.121,
+            "throughput_gb_s": 1.172
           },
           "parse": {
             "allocated_bytes": 131582,
             "allocations": 12,
-            "ns_per_call": 16093.67,
-            "throughput_gb_s": 0.665
+            "ns_per_call": 17441.75,
+            "throughput_gb_s": 0.613
           }
         },
         "doc_nodes": 2002,
         "generate": {
           "allocated_bytes": 16054,
           "allocations": 1,
-          "ns_per_call": 12486.387,
-          "throughput_gb_s": 0.857
+          "ns_per_call": 13945.036,
+          "throughput_gb_s": 0.767
         },
         "input_bytes": 10695,
         "input_fnv1a64": "32557059ca3115be",
         "parse": {
           "allocated_bytes": 65536,
           "allocations": 11,
-          "ns_per_call": 14824.042,
-          "throughput_gb_s": 0.721
+          "ns_per_call": 16338.174,
+          "throughput_gb_s": 0.655
         }
       },
       "config": {
@@ -63,30 +63,30 @@
           "generate": {
             "allocated_bytes": 1920,
             "allocations": 4,
-            "ns_per_call": 849.793,
-            "throughput_gb_s": 1.121
+            "ns_per_call": 891.089,
+            "throughput_gb_s": 1.069
           },
           "parse": {
             "allocated_bytes": 10969,
             "allocations": 93,
-            "ns_per_call": 2313.187,
-            "throughput_gb_s": 0.412
+            "ns_per_call": 2403.402,
+            "throughput_gb_s": 0.397
           }
         },
         "doc_nodes": 77,
         "generate": {
           "allocated_bytes": 1113,
           "allocations": 1,
-          "ns_per_call": 2267.793,
-          "throughput_gb_s": 0.42
+          "ns_per_call": 2438.157,
+          "throughput_gb_s": 0.391
         },
         "input_bytes": 953,
         "input_fnv1a64": "5310d5f7388eb7e4",
         "parse": {
           "allocated_bytes": 4992,
           "allocations": 10,
-          "ns_per_call": 1510.783,
-          "throughput_gb_s": 0.631
+          "ns_per_call": 1598.408,
+          "throughput_gb_s": 0.596
         }
       },
       "object_dense": {
@@ -94,30 +94,30 @@
           "generate": {
             "allocated_bytes": 32640,
             "allocations": 8,
-            "ns_per_call": 6535.462,
-            "throughput_gb_s": 1.779
+            "ns_per_call": 6917.823,
+            "throughput_gb_s": 1.681
           },
           "parse": {
             "allocated_bytes": 61210,
             "allocations": 915,
-            "ns_per_call": 41677.245,
-            "throughput_gb_s": 0.279
+            "ns_per_call": 43436.279,
+            "throughput_gb_s": 0.268
           }
         },
         "doc_nodes": 501,
         "generate": {
           "allocated_bytes": 20562,
           "allocations": 2,
-          "ns_per_call": 16536.593,
-          "throughput_gb_s": 0.703
+          "ns_per_call": 17494.12,
+          "throughput_gb_s": 0.665
         },
         "input_bytes": 11629,
         "input_fnv1a64": "d420e24e579b833b",
         "parse": {
           "allocated_bytes": 32640,
           "allocations": 16,
-          "ns_per_call": 9884.948,
-          "throughput_gb_s": 1.176
+          "ns_per_call": 10625.265,
+          "throughput_gb_s": 1.094
         }
       },
       "small_doc": {
@@ -125,30 +125,30 @@
           "generate": {
             "allocated_bytes": 128,
             "allocations": 1,
-            "ns_per_call": 65.347,
-            "throughput_gb_s": 1.102
+            "ns_per_call": 68.435,
+            "throughput_gb_s": 1.052
           },
           "parse": {
             "allocated_bytes": 792,
             "allocations": 10,
-            "ns_per_call": 238.292,
-            "throughput_gb_s": 0.302
+            "ns_per_call": 242.859,
+            "throughput_gb_s": 0.296
           }
         },
         "doc_nodes": 8,
         "generate": {
           "allocated_bytes": 128,
           "allocations": 1,
-          "ns_per_call": 208.277,
-          "throughput_gb_s": 0.346
+          "ns_per_call": 204.605,
+          "throughput_gb_s": 0.352
         },
         "input_bytes": 72,
         "input_fnv1a64": "864cccef397f0514",
         "parse": {
           "allocated_bytes": 256,
           "allocations": 3,
-          "ns_per_call": 221.107,
-          "throughput_gb_s": 0.326
+          "ns_per_call": 167.683,
+          "throughput_gb_s": 0.429
         }
       },
       "string_dense": {
@@ -156,30 +156,30 @@
           "generate": {
             "allocated_bytes": 32640,
             "allocations": 8,
-            "ns_per_call": 3411.389,
-            "throughput_gb_s": 2.407
+            "ns_per_call": 4189.344,
+            "throughput_gb_s": 1.96
           },
           "parse": {
             "allocated_bytes": 16590,
             "allocations": 110,
-            "ns_per_call": 3630.323,
-            "throughput_gb_s": 2.262
+            "ns_per_call": 5468.212,
+            "throughput_gb_s": 1.502
           }
         },
         "doc_nodes": 102,
         "generate": {
           "allocated_bytes": 8553,
           "allocations": 1,
-          "ns_per_call": 7231.638,
-          "throughput_gb_s": 1.135
+          "ns_per_call": 8580.406,
+          "throughput_gb_s": 0.957
         },
         "input_bytes": 8211,
         "input_fnv1a64": "0bfb5d91fc9f2da0",
         "parse": {
           "allocated_bytes": 20541,
           "allocations": 16,
-          "ns_per_call": 5133.979,
-          "throughput_gb_s": 1.599
+          "ns_per_call": 5317.769,
+          "throughput_gb_s": 1.544
         }
       }
     },
@@ -187,166 +187,166 @@
       "array_dense": {
         "baseline_best_of_three": {
           "generate": {
-            "best_ns_per_call": 3713.142,
-            "rmp_serde_ns": 4815.948,
-            "rmpv_ns": 4938.957,
-            "throughput_gb_s": 1.598,
-            "zerompk_ns": 3713.142
+            "best_ns_per_call": 3878.608,
+            "rmp_serde_ns": 5001.597,
+            "rmpv_ns": 5229.94,
+            "throughput_gb_s": 1.53,
+            "zerompk_ns": 3878.608
           },
           "parse": {
-            "best_ns_per_call": 9676.174,
-            "rmp_serde_ns": 13011.483,
-            "rmpv_ns": 11127.111,
-            "throughput_gb_s": 0.613,
-            "zerompk_ns": 9676.174
+            "best_ns_per_call": 10099.685,
+            "rmp_serde_ns": 13563.944,
+            "rmpv_ns": 11661.163,
+            "throughput_gb_s": 0.587,
+            "zerompk_ns": 10099.685
           }
         },
         "doc_nodes": 2002,
         "generate": {
           "allocated_bytes": 8046,
           "allocations": 1,
-          "ns_per_call": 7337.088,
-          "throughput_gb_s": 0.809
+          "ns_per_call": 7685.768,
+          "throughput_gb_s": 0.772
         },
         "input_bytes": 5933,
         "input_fnv1a64": "3d416dc99cd5cb30",
         "parse": {
           "allocated_bytes": 65536,
           "allocations": 11,
-          "ns_per_call": 9179.506,
-          "throughput_gb_s": 0.646
+          "ns_per_call": 10051.042,
+          "throughput_gb_s": 0.59
         }
       },
       "config": {
         "baseline_best_of_three": {
           "generate": {
-            "best_ns_per_call": 543.397,
-            "rmp_serde_ns": 656.184,
-            "rmpv_ns": 655.975,
-            "throughput_gb_s": 1.36,
-            "zerompk_ns": 543.397
+            "best_ns_per_call": 571.592,
+            "rmp_serde_ns": 702.375,
+            "rmpv_ns": 689.197,
+            "throughput_gb_s": 1.293,
+            "zerompk_ns": 571.592
           },
           "parse": {
-            "best_ns_per_call": 1020.499,
-            "rmp_serde_ns": 2253.511,
-            "rmpv_ns": 2378.57,
-            "throughput_gb_s": 0.724,
-            "zerompk_ns": 1020.499
+            "best_ns_per_call": 1089.438,
+            "rmp_serde_ns": 2354.92,
+            "rmpv_ns": 2450.289,
+            "throughput_gb_s": 0.678,
+            "zerompk_ns": 1089.438
           }
         },
         "doc_nodes": 77,
         "generate": {
           "allocated_bytes": 805,
           "allocations": 1,
-          "ns_per_call": 1037.023,
-          "throughput_gb_s": 0.713
+          "ns_per_call": 1120.723,
+          "throughput_gb_s": 0.659
         },
         "input_bytes": 739,
         "input_fnv1a64": "4f75d41206ed4898",
         "parse": {
           "allocated_bytes": 4992,
           "allocations": 10,
-          "ns_per_call": 1138.273,
-          "throughput_gb_s": 0.649
+          "ns_per_call": 1209.903,
+          "throughput_gb_s": 0.611
         }
       },
       "object_dense": {
         "baseline_best_of_three": {
           "generate": {
-            "best_ns_per_call": 2870.543,
-            "rmp_serde_ns": 4479.074,
-            "rmpv_ns": 4170.078,
-            "throughput_gb_s": 3.363,
-            "zerompk_ns": 2870.543
+            "best_ns_per_call": 2994.771,
+            "rmp_serde_ns": 4737.4,
+            "rmpv_ns": 4298.799,
+            "throughput_gb_s": 3.224,
+            "zerompk_ns": 2994.771
           },
           "parse": {
-            "best_ns_per_call": 8286.476,
-            "rmp_serde_ns": 43443.622,
-            "rmpv_ns": 20501.474,
-            "throughput_gb_s": 1.165,
-            "zerompk_ns": 8286.476
+            "best_ns_per_call": 8443.47,
+            "rmp_serde_ns": 44910.628,
+            "rmpv_ns": 21576.509,
+            "throughput_gb_s": 1.143,
+            "zerompk_ns": 8443.47
           }
         },
         "doc_nodes": 501,
         "generate": {
           "allocated_bytes": 18558,
           "allocations": 2,
-          "ns_per_call": 10489.89,
-          "throughput_gb_s": 0.92
+          "ns_per_call": 11378.341,
+          "throughput_gb_s": 0.849
         },
         "input_bytes": 9655,
         "input_fnv1a64": "ee6aba417a9fd90d",
         "parse": {
           "allocated_bytes": 32640,
           "allocations": 16,
-          "ns_per_call": 8628.31,
-          "throughput_gb_s": 1.119
+          "ns_per_call": 9438.241,
+          "throughput_gb_s": 1.023
         }
       },
       "small_doc": {
         "baseline_best_of_three": {
           "generate": {
-            "best_ns_per_call": 114.626,
-            "rmp_serde_ns": 114.626,
-            "rmpv_ns": 114.694,
-            "throughput_gb_s": 0.462,
-            "zerompk_ns": 132.918
+            "best_ns_per_call": 122.595,
+            "rmp_serde_ns": 135.596,
+            "rmpv_ns": 122.595,
+            "throughput_gb_s": 0.432,
+            "zerompk_ns": 125.964
           },
           "parse": {
-            "best_ns_per_call": 111.127,
-            "rmp_serde_ns": 214.565,
-            "rmpv_ns": 257.995,
-            "throughput_gb_s": 0.477,
-            "zerompk_ns": 111.127
+            "best_ns_per_call": 119.127,
+            "rmp_serde_ns": 233.636,
+            "rmpv_ns": 274.757,
+            "throughput_gb_s": 0.445,
+            "zerompk_ns": 119.127
           }
         },
         "doc_nodes": 8,
         "generate": {
           "allocated_bytes": 96,
           "allocations": 1,
-          "ns_per_call": 110.119,
-          "throughput_gb_s": 0.481
+          "ns_per_call": 120.336,
+          "throughput_gb_s": 0.44
         },
         "input_bytes": 53,
         "input_fnv1a64": "c13ac97101a678a8",
         "parse": {
           "allocated_bytes": 256,
           "allocations": 3,
-          "ns_per_call": 133.705,
-          "throughput_gb_s": 0.396
+          "ns_per_call": 138.287,
+          "throughput_gb_s": 0.383
         }
       },
       "string_dense": {
         "baseline_best_of_three": {
           "generate": {
-            "best_ns_per_call": 719.451,
-            "rmp_serde_ns": 845.126,
-            "rmpv_ns": 861.864,
-            "throughput_gb_s": 10.994,
-            "zerompk_ns": 719.451
+            "best_ns_per_call": 774.171,
+            "rmp_serde_ns": 914.517,
+            "rmpv_ns": 940.669,
+            "throughput_gb_s": 10.217,
+            "zerompk_ns": 774.171
           },
           "parse": {
-            "best_ns_per_call": 1610.922,
-            "rmp_serde_ns": 2817.514,
-            "rmpv_ns": 3316.65,
-            "throughput_gb_s": 4.91,
-            "zerompk_ns": 1610.922
+            "best_ns_per_call": 1679.136,
+            "rmp_serde_ns": 3286.907,
+            "rmpv_ns": 3676.948,
+            "throughput_gb_s": 4.711,
+            "zerompk_ns": 1679.136
           }
         },
         "doc_nodes": 102,
         "generate": {
           "allocated_bytes": 8145,
           "allocations": 1,
-          "ns_per_call": 2769.667,
-          "throughput_gb_s": 2.856
+          "ns_per_call": 2982.538,
+          "throughput_gb_s": 2.652
         },
         "input_bytes": 7910,
         "input_fnv1a64": "3b175802705f2eec",
         "parse": {
           "allocated_bytes": 4096,
           "allocations": 7,
-          "ns_per_call": 1756.555,
-          "throughput_gb_s": 4.503
+          "ns_per_call": 1973.436,
+          "throughput_gb_s": 4.008
         }
       }
     },
@@ -356,16 +356,16 @@
         "generate": {
           "allocated_bytes": 32760,
           "allocations": 12,
-          "ns_per_call": 21372.337,
-          "throughput_gb_s": 0.594
+          "ns_per_call": 22270.908,
+          "throughput_gb_s": 0.57
         },
         "input_bytes": 12693,
         "input_fnv1a64": "f9abcbcd45a57f31",
         "parse": {
           "allocated_bytes": 1711708,
           "allocations": 8816,
-          "ns_per_call": 430212.5,
-          "throughput_gb_s": 0.03
+          "ns_per_call": 445438.953,
+          "throughput_gb_s": 0.028
         }
       },
       "config": {
@@ -373,16 +373,16 @@
         "generate": {
           "allocated_bytes": 3247,
           "allocations": 9,
-          "ns_per_call": 2526.954,
-          "throughput_gb_s": 0.431
+          "ns_per_call": 2708.817,
+          "throughput_gb_s": 0.402
         },
         "input_bytes": 1088,
         "input_fnv1a64": "f4d74520dfa65145",
         "parse": {
           "allocated_bytes": 127569,
           "allocations": 613,
-          "ns_per_call": 26244.393,
-          "throughput_gb_s": 0.041
+          "ns_per_call": 27176.351,
+          "throughput_gb_s": 0.04
         }
       },
       "object_dense": {
@@ -390,16 +390,16 @@
         "generate": {
           "allocated_bytes": 49142,
           "allocations": 13,
-          "ns_per_call": 17420.55,
-          "throughput_gb_s": 0.667
+          "ns_per_call": 18377.19,
+          "throughput_gb_s": 0.633
         },
         "input_bytes": 11628,
         "input_fnv1a64": "c32671bf4ed66105",
         "parse": {
           "allocated_bytes": 1241144,
           "allocations": 3680,
-          "ns_per_call": 181068.478,
-          "throughput_gb_s": 0.064
+          "ns_per_call": 189150.4,
+          "throughput_gb_s": 0.061
         }
       },
       "small_doc": {
@@ -407,16 +407,16 @@
         "generate": {
           "allocated_bytes": 248,
           "allocations": 5,
-          "ns_per_call": 299.702,
-          "throughput_gb_s": 0.24
+          "ns_per_call": 285.519,
+          "throughput_gb_s": 0.252
         },
         "input_bytes": 72,
         "input_fnv1a64": "743f0173c160ac2f",
         "parse": {
           "allocated_bytes": 9452,
           "allocations": 49,
-          "ns_per_call": 2258.703,
-          "throughput_gb_s": 0.032
+          "ns_per_call": 2411.819,
+          "throughput_gb_s": 0.03
         }
       },
       "string_dense": {
@@ -424,20 +424,20 @@
         "generate": {
           "allocated_bytes": 18639,
           "allocations": 10,
-          "ns_per_call": 11347.871,
-          "throughput_gb_s": 0.732
+          "ns_per_call": 12216.397,
+          "throughput_gb_s": 0.68
         },
         "input_bytes": 8309,
         "input_fnv1a64": "7b57299b4151c773",
         "parse": {
           "allocated_bytes": 104054,
           "allocations": 435,
-          "ns_per_call": 28156.489,
-          "throughput_gb_s": 0.295
+          "ns_per_call": 36512.47,
+          "throughput_gb_s": 0.228
         }
       }
     }
   },
   "report": "fh_data format adapter benchmark",
-  "timestamp_unix": 1797432196
+  "timestamp_unix": 1797578045
 }

@@ -19,7 +19,7 @@ impl<'a> Doc<'a> {
     /// assert_eq!(doc.root().get_key(b"b").unwrap().as_str().unwrap(), "text");
     /// ```
     pub fn from_json(src: &'a str) -> Result<Doc<'a>> {
-        parse_json_doc(src, DecodeLimits::unlimited())
+        parse_json_with_span(src, DecodeLimits::unlimited())
     }
 
     /// Strict JSON parser with explicit node/key/allocation limits.
@@ -34,7 +34,7 @@ impl<'a> Doc<'a> {
     /// );
     /// ```
     pub fn from_json_with_limits(src: &'a str, limits: DecodeLimits) -> Result<Doc<'a>> {
-        parse_json_doc(src, limits)
+        parse_json_with_span(src, limits)
     }
 
     /// Parses a UTF-8 JSON byte slice, borrowing unescaped data from `src`.
@@ -46,16 +46,12 @@ impl<'a> Doc<'a> {
     /// assert_eq!(doc.root().len(), 3);
     /// ```
     pub fn from_json_slice(src: &'a [u8]) -> Result<Doc<'a>> {
-        let s = core::str::from_utf8(src)
-            .map_err(|e| Error::new(ErrorCode::InvalidUtf8, e.valid_up_to() as u32))?;
-        parse_json_doc(s, DecodeLimits::unlimited())
+        parse_json_slice_with_span(src, DecodeLimits::unlimited())
     }
 
     /// Parses a UTF-8 JSON byte slice with explicit node/key/allocation limits.
     pub fn from_json_slice_with_limits(src: &'a [u8], limits: DecodeLimits) -> Result<Doc<'a>> {
-        let s = core::str::from_utf8(src)
-            .map_err(|e| Error::new(ErrorCode::InvalidUtf8, e.valid_up_to() as u32))?;
-        parse_json_doc(s, limits)
+        parse_json_slice_with_span(src, limits)
     }
 
     /// Parses owned JSON text, moving the `String` buffer into the document
@@ -73,20 +69,29 @@ impl<'a> Doc<'a> {
 
     /// Parses owned JSON text with explicit node/key/allocation limits.
     pub fn from_json_owned_with_limits(src: String, limits: DecodeLimits) -> Result<Doc<'static>> {
-        let parsed = parse_json_doc(src.as_str(), limits)?;
-        let Doc { store } = parsed;
-        let Store {
-            nodes, keys, aux, ..
-        } = store;
-        Ok(Doc {
-            store: Store {
-                nodes,
-                keys,
-                owned: src.into_bytes(),
-                borrowed: &[],
-                aux,
-            },
-        })
+        let _span = crate::trace::span_from_json();
+        let len = src.len();
+        let parsed = parse_json_doc(src.as_str(), limits);
+        let res = match parsed {
+            Ok(parsed) => {
+                let Doc { store } = parsed;
+                let Store {
+                    nodes, keys, aux, ..
+                } = store;
+                Ok(Doc {
+                    store: Store {
+                        nodes,
+                        keys,
+                        owned: src.into_bytes(),
+                        borrowed: &[],
+                        aux,
+                    },
+                })
+            }
+            Err(e) => Err(e),
+        };
+        crate::trace::record_result("from_json", "json", Some(len), &res);
+        res
     }
 
     /// Writes compact deterministic JSON into a newly allocated `String`.
@@ -98,8 +103,12 @@ impl<'a> Doc<'a> {
     /// assert_eq!(doc.to_json_string().unwrap(), r#"{"a":[1,true]}"#);
     /// ```
     pub fn to_json_string(&self) -> Result<String> {
-        let vec = self.to_json_vec()?;
-        String::from_utf8(vec).map_err(|_| Error::simple(ErrorCode::InvalidUtf8))
+        let _span = crate::trace::span_to_json();
+        let res = to_json_vec_inner(self).and_then(|vec| {
+            String::from_utf8(vec).map_err(|_| Error::simple(ErrorCode::InvalidUtf8))
+        });
+        crate::trace::record_result("to_json", "json", None, &res);
+        res
     }
 
     /// Writes compact deterministic JSON into a newly allocated byte buffer.
@@ -111,16 +120,10 @@ impl<'a> Doc<'a> {
     /// assert_eq!(doc.to_json_vec().unwrap(), br#"{"a":1}"#);
     /// ```
     pub fn to_json_vec(&self) -> Result<Vec<u8>> {
-        validate_json_doc(self)?;
-        let cap = primary_len(self)
-            .saturating_add(self.store.nodes.len().saturating_mul(8))
-            .saturating_add(32);
-        let mut out = VecOut {
-            buf: Vec::with_capacity(cap),
-        };
-        write_json_node(self.root(), &mut out)?;
-        check_output_len(out.buf.len())?;
-        Ok(out.buf)
+        let _span = crate::trace::span_to_json();
+        let res = to_json_vec_inner(self);
+        crate::trace::record_result("to_json", "json", None, &res);
+        res
     }
 
     /// Writes compact deterministic JSON to an `io::Write` sink.
@@ -137,10 +140,47 @@ impl<'a> Doc<'a> {
     /// assert_eq!(out, br#"{"a":1}"#);
     /// ```
     pub fn write_json(&self, out: &mut impl std::io::Write) -> Result<()> {
-        validate_json_doc(self)?;
-        let mut sink = IoSink { out, written: 0 };
-        write_json_node(self.root(), &mut sink)
+        let _span = crate::trace::span_to_json();
+        let res = write_json_inner(self, out);
+        crate::trace::record_result("to_json", "json", None, &res);
+        res
     }
+}
+
+fn parse_json_with_span(src: &str, limits: DecodeLimits) -> Result<Doc<'_>> {
+    let _span = crate::trace::span_from_json();
+    let res = parse_json_doc(src, limits);
+    crate::trace::record_result("from_json", "json", Some(src.len()), &res);
+    res
+}
+
+fn parse_json_slice_with_span(src: &[u8], limits: DecodeLimits) -> Result<Doc<'_>> {
+    let _span = crate::trace::span_from_json();
+    let res = match core::str::from_utf8(src) {
+        Ok(s) => parse_json_doc(s, limits),
+        Err(e) => Err(Error::new(ErrorCode::InvalidUtf8, e.valid_up_to() as u32)),
+    };
+    crate::trace::record_result("from_json", "json", Some(src.len()), &res);
+    res
+}
+
+fn to_json_vec_inner(doc: &Doc<'_>) -> Result<Vec<u8>> {
+    validate_json_doc(doc)?;
+    let cap = primary_len(doc)
+        .saturating_add(doc.store.nodes.len().saturating_mul(8))
+        .saturating_add(32);
+    let mut out = VecOut {
+        buf: Vec::with_capacity(cap),
+    };
+    write_json_node(doc.root(), &mut out)?;
+    check_output_len(out.buf.len())?;
+    Ok(out.buf)
+}
+
+fn write_json_inner(doc: &Doc<'_>, out: &mut impl std::io::Write) -> Result<()> {
+    validate_json_doc(doc)?;
+    let mut sink = IoSink { out, written: 0 };
+    write_json_node(doc.root(), &mut sink)
 }
 
 fn parse_json_doc(src: &str, limits: DecodeLimits) -> Result<Doc<'_>> {

@@ -57,6 +57,15 @@
 - 格式解析/生成失败不返回部分文档；`to_json_vec`/`write_json`/`to_msgpack_vec`/`write_msgpack` 在写出前先完成对象键唯一性与不可表示值校验（`write_*` 校验失败时不写入任何字节）；输出大小超过 4 GiB 返回 `LengthOverflow`。
 - JSON/TOML 对象键与文本值必须为合法 UTF-8；MessagePack 输出对象键时，合法 UTF-8 键编码为 `str`，非法 UTF-8 键编码为 `bin`（解码保持字节精确往返）。
 
+## tracing 错误事件约定（0.3.0）
+
+`fh_data` 0.3.0 起在解码、编码、格式解析/序列化与资源限制错误返回前，于当前 `tracing` Span 内输出错误/告警事件（不改变本表错误码、位置与 `Result<_, Error>` 语义）：
+
+- `target = "fh_data"`，事件消息 `"fh_data.error"`；字段 `code`（本表 `ErrorCode::name()` 静态字符串）、`pos`（可选，`Error::position()`）、`operation`（`decode`/`encode`/`from_json`/`to_json`/`from_toml`/`to_toml`/`from_msgpack`/`to_msgpack`）、`format`（`fhbin`/`json`/`toml`/`msgpack`）、`bytes`（可选输入/输出字节数）。
+- 级别：`InvalidStructure`、`LengthOverflow`、`InvalidOperation` 为 `error`；其余（`InvalidHeader`/`UnsupportedVersion`/`Truncated`/`UnexpectedEof`/`InvalidTag`/`InvalidVarint`/`LimitExceeded`/`DepthLimit`/`DuplicateKey`/`InvalidUtf8`/`ParseIntOverflow`/`InvalidNumber`/`NumberOutOfRange`/`UnsupportedType`/`UnsupportedValue`/`InvalidKeyType`/`ValueOutOfRange`/`InvalidSyntax` 等）为 `warn`。
+- 字段为静态/借用值，不构造格式化字符串；无 subscriber 时事件不产生输出且热路径不分配。
+- 对应 Span 字段与命名见 [docs/adr/0003-tracing-baseline.md](adr/0003-tracing-baseline.md) 与 README「故障追溯与 tracing 基线」。
+
 ## 位置与辅助字段约定
 
 - `pos` 对解码错误通常为输入字节偏移；对编辑/访问错误多为节点下标或容器下标；`Error::simple` 使用 `u32::MAX` 哨兵，`Error::position()` 返回 `None`。

@@ -10,6 +10,7 @@ cargo bench --bench formats_bench              # 仅运行 JSON / TOML / Message
 cargo bench --no-default-features --bench bench --bench msgpack_compare  # no-default 核心对照（按需另存为 bench/results/latest_no_default.json）
 python3 bench/run_eidata_compare_median.py 3   # 3 次完整 harness，按指标取中位数 -> bench/results/eidata_compare.json
 ./bench/run_bench_gate.sh                      # 真实基准 + 门禁（自动检测外部 EiData 仓库；缺失时显式跳过）
+python3 bench/tracing_overhead.py              # 3-run 无 subscriber tracing 开销/分配门禁 -> bench/results/tracing_overhead.json
 python3 bench/check_regression.py              # 已提交制品/基线门禁；--skip-eidata 可显式跳过外部对标
 ```
 
@@ -24,5 +25,5 @@ python3 bench/check_regression.py              # 已提交制品/基线门禁；
 - PRD 6.2 全部达标线与目标通过（0.2.0 默认 formats 构建复测）：编码 3.476 GB/s、解码 268.736 M nodes/s、`DocMut` 构造 17.018 M/s、`DocBuilder` 新建/复用 17.395 / 36.292 M/s；`--no-default-features` 核心构建同样全部通过（编码 3.496 GB/s、解码 275.175 M nodes/s）。
 - PRD 6.3（三实现最优基线）全部目标通过：编码吞吐比中位 1.472×、解码中位 3.831×、`small_doc` 编解码延迟加速 1.588× / 1.847×；v2 载荷比 `deep_nested` 1.093×（v1 2.178×）、`numeric_dense` 1.032×、`small_doc` 1.217×、`repeated_keys` 0.238×（压缩 76.2%）；其余语料载荷比中位 1.004。
 - EiData 对标（3-run median）：`strings_1m`/`wide_10k` 编解码 1.17×/1.36×、1.15×/1.17×，`config/large` 编码约 1.26×，`large` 解码 1.07×~1.20×，`small` 载荷/解码 0.769× / 1.28×（328 B / 2 次分配），`strings_1m` 解码分配 288 KB（较 v1 基线 -28%）；构造与遍历/访问总体 ≥0.85×（借用 helper 7 节点构造 1.323×）。残余弱项：`ints_100k` 编码约 0.881×、小数组随机访问 0.906×。
-- 回归门禁：`check_regression.py` 对比 EiData 基线与 PRD/MessagePack 判定，支持 `--skip-eidata` 与缺失制品自动跳过，并输出解码分配变化。0.2.0 默认构建（formats）与 `--no-default-features` 两套核心基准均通过 PRD 6.2/6.3 判定，结果分别保存在 `bench/results/latest.json` 与 `bench/results/latest_no_default.json`。
+- 回归门禁：`check_regression.py` 对比 EiData 基线与 PRD/MessagePack/格式/tracing 开销判定，支持 `--skip-eidata` 与缺失制品自动跳过，并输出解码分配变化。`bench/results/tracing_overhead.json` 记录 0.3.0 tracing 基线无 subscriber 额外开销（全部 ≤0.13%，门禁 ≤1%）与分配无新增对比。
 - 格式适配基准（0.2.0）：JSON 解析 0.46–1.21 GB/s（4/5 语料快于 `serde_json`）、生成 0.34–1.15 GB/s；MessagePack 解析 0.40–4.50 GB/s（零拷贝）、生成 0.46–2.96 GB/s；TOML 解析 0.029–0.303 GB/s、生成 0.25–0.75 GB/s（基线记录，非核心达标项）。完整数据与对照见 `bench/results/formats_latest.json` 与 [`docs/FORMAT_BENCHMARK_REPORT.md`](../docs/FORMAT_BENCHMARK_REPORT.md)。

@@ -16,7 +16,7 @@ impl<'a> Doc<'a> {
     /// assert_eq!(doc.get_path("a").unwrap().as_i64(), Some(7));
     /// ```
     pub fn from_msgpack(buf: &'a [u8]) -> Result<Doc<'a>> {
-        parse_msgpack_doc(buf, DecodeLimits::unlimited())
+        parse_msgpack_with_span(buf, DecodeLimits::unlimited())
     }
 
     /// Decodes a MessagePack value with explicit node/key/allocation limits.
@@ -33,7 +33,7 @@ impl<'a> Doc<'a> {
     /// );
     /// ```
     pub fn from_msgpack_with_limits(buf: &'a [u8], limits: DecodeLimits) -> Result<Doc<'a>> {
-        parse_msgpack_doc(buf, limits)
+        parse_msgpack_with_span(buf, limits)
     }
 
     /// Decodes an owned MessagePack buffer, moving the `Vec` into the
@@ -55,20 +55,29 @@ impl<'a> Doc<'a> {
         buf: Vec<u8>,
         limits: DecodeLimits,
     ) -> Result<Doc<'static>> {
-        let parsed = parse_msgpack_doc(buf.as_slice(), limits)?;
-        let Doc { store } = parsed;
-        let Store {
-            nodes, keys, aux, ..
-        } = store;
-        Ok(Doc {
-            store: Store {
-                nodes,
-                keys,
-                owned: buf,
-                borrowed: &[],
-                aux,
-            },
-        })
+        let _span = crate::trace::span_from_msgpack();
+        let len = buf.len();
+        let parsed = parse_msgpack_doc(buf.as_slice(), limits);
+        let res = match parsed {
+            Ok(parsed) => {
+                let Doc { store } = parsed;
+                let Store {
+                    nodes, keys, aux, ..
+                } = store;
+                Ok(Doc {
+                    store: Store {
+                        nodes,
+                        keys,
+                        owned: buf,
+                        borrowed: &[],
+                        aux,
+                    },
+                })
+            }
+            Err(e) => Err(e),
+        };
+        crate::trace::record_result("from_msgpack", "msgpack", Some(len), &res);
+        res
     }
 
     /// Encodes the document into a newly allocated deterministic MessagePack
@@ -83,16 +92,10 @@ impl<'a> Doc<'a> {
     /// assert_eq!(doc.to_msgpack_vec().unwrap(), [0x01]);
     /// ```
     pub fn to_msgpack_vec(&self) -> Result<Vec<u8>> {
-        validate_msgpack_doc(self)?;
-        let cap = primary_len(self)
-            .saturating_add(self.store.nodes.len().saturating_mul(4))
-            .saturating_add(32);
-        let mut out = VecOut {
-            buf: Vec::with_capacity(cap),
-        };
-        write_mp_node(self.root(), &mut out)?;
-        check_output_len(out.buf.len())?;
-        Ok(out.buf)
+        let _span = crate::trace::span_to_msgpack();
+        let res = to_msgpack_vec_inner(self);
+        crate::trace::record_result("to_msgpack", "msgpack", None, &res);
+        res
     }
 
     /// Writes deterministic MessagePack to an `io::Write` sink.
@@ -111,10 +114,37 @@ impl<'a> Doc<'a> {
     /// assert_eq!(out, [0x01]);
     /// ```
     pub fn write_msgpack(&self, out: &mut impl std::io::Write) -> Result<()> {
-        validate_msgpack_doc(self)?;
-        let mut sink = IoSink { out, written: 0 };
-        write_mp_node(self.root(), &mut sink)
+        let _span = crate::trace::span_to_msgpack();
+        let res = write_msgpack_inner(self, out);
+        crate::trace::record_result("to_msgpack", "msgpack", None, &res);
+        res
     }
+}
+
+fn parse_msgpack_with_span(buf: &[u8], limits: DecodeLimits) -> Result<Doc<'_>> {
+    let _span = crate::trace::span_from_msgpack();
+    let res = parse_msgpack_doc(buf, limits);
+    crate::trace::record_result("from_msgpack", "msgpack", Some(buf.len()), &res);
+    res
+}
+
+fn to_msgpack_vec_inner(doc: &Doc<'_>) -> Result<Vec<u8>> {
+    validate_msgpack_doc(doc)?;
+    let cap = primary_len(doc)
+        .saturating_add(doc.store.nodes.len().saturating_mul(4))
+        .saturating_add(32);
+    let mut out = VecOut {
+        buf: Vec::with_capacity(cap),
+    };
+    write_mp_node(doc.root(), &mut out)?;
+    check_output_len(out.buf.len())?;
+    Ok(out.buf)
+}
+
+fn write_msgpack_inner(doc: &Doc<'_>, out: &mut impl std::io::Write) -> Result<()> {
+    validate_msgpack_doc(doc)?;
+    let mut sink = IoSink { out, written: 0 };
+    write_mp_node(doc.root(), &mut sink)
 }
 
 fn parse_msgpack_doc(buf: &[u8], limits: DecodeLimits) -> Result<Doc<'_>> {

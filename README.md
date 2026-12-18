@@ -5,7 +5,8 @@
 - 高性能为项目优先考量的第一目标，并以可重复基准持续验证（结果见 `bench/results/latest.json`）
 - 纯 Rust 安全实现，不要求调用方使用 `unsafe`；仅支持小端目标
 - `serde` 互操作（feature = `"serde"`，P2，不作为性能关键路径）
-- 外部格式支持 API（JSON / TOML / MessagePack，0.2.0 起默认启用）：**默认构建包含三类支持**（`default = ["formats"]`，features = `"json"` / `"toml"` / `"msgpack"` / `"formats"`，详见 [docs/UPGRADE.md](docs/UPGRADE.md) 与下方映射限制）；可用 `default-features = false` 关闭默认 feature 以保持核心零第三方依赖
+- 外部格式支持 API（JSON / TOML / MessagePack，0.2.0 起默认启用）：**默认构建包含三类支持**（`default = ["formats"]`，features = `"json"` / `"toml"` / `"msgpack"` / `"formats"`，详见 [docs/UPGRADE.md](docs/UPGRADE.md) 与下方映射限制）；可用 `default-features = false` 关闭格式与 `serde` 依赖（`tracing` 故障追溯基线为必需基础依赖，见下文）
+- 统一 `tracing` 故障追溯基线（0.3.0 起）：默认启用 trace 级 Span 与错误事件，无 subscriber 时 no-op、不初始化全局 subscriber、不直接写日志；固定 `fh.trace_id`/`fh.span_id`/`fh.parent_span_id`/`fh.trace_flags` 字段（[docs/adr/0003-tracing-baseline.md](docs/adr/0003-tracing-baseline.md)）
 
 ## 值类型
 
@@ -60,7 +61,7 @@ assert_eq!(frozen.get_path("online").unwrap().as_bool(), Some(true));
 
 ## 外部格式支持 API（默认启用）
 
-`fh_data` 0.2.0 起默认构建包含 JSON / TOML / MessagePack 三类互操作 API（`default = ["formats"]`）；通过 `default-features = false` 可关闭默认 feature 保持核心零第三方依赖。JSON 与 MessagePack 使用自有严格解析/编码实现（未转义字符串、对象键、MessagePack `str`/`bin` 零拷贝引用输入；`*_owned` 直接移动输入缓冲）；TOML 通过 `toml` crate 解析并生成确定性输出。格式代码隔离在 `src/format/`，不进入核心 FhBin/访问/构造热路径，详细设计与实施记录见 [docs/UPGRADE.md](docs/UPGRADE.md)。
+`fh_data` 0.2.0 起默认构建包含 JSON / TOML / MessagePack 三类互操作 API（`default = ["formats"]`）；通过 `default-features = false` 可关闭格式与 `serde` 等可选 feature（`tracing` 基础依赖仍保留）。JSON 与 MessagePack 使用自有严格解析/编码实现（未转义字符串、对象键、MessagePack `str`/`bin` 零拷贝引用输入；`*_owned` 直接移动输入缓冲）；TOML 通过 `toml` crate 解析并生成确定性输出。格式代码隔离在 `src/format/`，不进入核心 FhBin/访问/构造热路径，详细设计与实施记录见 [docs/UPGRADE.md](docs/UPGRADE.md)。
 
 | Feature | 依赖 | 能力 |
 |---|---|---|
@@ -107,12 +108,32 @@ back.write_msgpack(&mut mp_sink)?;
 
 ## 可选 serde 互操作
 
-启用方式：默认构建随 `formats` 自动启用 `serde`；也可通过 `default-features = false, features = ["serde"]` 单独启用。关闭默认 feature 且不启用格式/serde feature 时核心无第三方依赖。
+启用方式：默认构建随 `formats` 自动启用 `serde`；也可通过 `default-features = false, features = ["serde"]` 单独启用。关闭默认 feature 且不启用格式/serde feature 时仅保留必需的 `tracing` 故障追溯基础依赖。
 
 - 为 `Doc` / `DocView` / `NodeView` 提供 `Serialize`；为 `Doc<'de>` 提供 `Deserialize`（经 `DocBuilder` 构造，产出 owned 文档；生命周期绑定输入）。
 - 支持标量根、空容器、深层嵌套（受深度 128 限制）、转义键与对象顺序保持。
 - 反序列化字节串经 `visit_bytes`/`visit_byte_buf` 产出 `Bin`；序列化 `Bin` 调用 `serialize_bytes`。**文本类格式（如 JSON）可能把字节串表示为数字数组或拒绝非 UTF-8 键/文本，属于目标格式的有损/不支持表示，非性能关键路径**。
 - `Text` 含非法 UTF-8 时序列化返回错误；非有限浮点值的表示由目标格式决定（例如 `serde_json` 将非有限值写为 `null`）。
+
+## 故障追溯与 tracing 基线（0.3.0）
+
+`fh_data` 0.3.0 起接入 FastHIL 8 库统一 `tracing` 基线（ARCHITECTURE §8.11 / [ADR 0003](docs/adr/0003-tracing-baseline.md)）：
+
+- 必需依赖：`tracing = "0.1"`、`getrandom = "0.4"`（非 optional，不可通过 feature 关闭）；不依赖 `tracing-subscriber`/exporter（仅测试 dev-dependency 验证订阅兼容），库不初始化全局 subscriber、不直接写 stdout/stderr、不自建日志抽象。
+- Span（仅 `trace` 级）：`fh_data.decode`、`fh_data.encode`、`fh_data.from_json`、`fh_data.to_json`、`fh_data.from_toml`、`fh_data.to_toml`、`fh_data.from_msgpack`、`fh_data.to_msgpack`；字段固定 `fh.trace_id`（32 位小写十六进制）、`fh.span_id`（16 位）、`fh.parent_span_id`（16 位，可选）、`fh.trace_flags`（u8，bit0=sampled）。
+- 错误事件：解析/编码/格式/限制错误在当前 Span 内输出 `warn`/`error` 事件（target `fh_data`，消息 `fh_data.error`），静态/借用字段 `code`、`pos`（可选）、`operation`、`format`、`bytes`（可选）；不构造格式化字符串。
+- 父级上下文：`Debug`/上层调用方可通过 `fh_data::TraceContext` 与 `fh_data::with_trace_context(ctx, || ...)` 注入当前 trace context（`trace_id`/`span_id`/`trace_flags`，与 25 字节线格式一致）；子 Span 继承 `trace_id`/`trace_flags` 并设置 `fh.parent_span_id`，嵌套调用自动继承；无上下文时生成新的非零根 trace 标识。
+- 无 subscriber 快速路径：先检查 `tracing::span_enabled!(Level::TRACE)`，未启用时不生成随机 ID、不分配；无 subscriber 额外开销实测 ≤0.13%（`bench/results/tracing_overhead.json`），无新增堆分配，并由 `bench/check_regression.py` 门禁校验。应用侧配置任意 `tracing` subscriber 即可捕获全部 Span/Event（测试见 `tests/tracing_contract.rs`）。
+
+```rust
+use fh_data::{with_trace_context, Doc, TraceContext};
+
+let ctx = TraceContext::new(0x0123456789abcdef_fedcba9876543210, 0x1122334455667788, 1);
+with_trace_context(ctx, || {
+    let doc = Doc::from_json(r#"{"a":1}"#).unwrap(); // Span 继承 ctx 并设置 parent_span_id
+    let _ = doc.to_json_string().unwrap();
+});
+```
 
 ## 限制与未包含
 
@@ -120,6 +141,7 @@ back.write_msgpack(&mut mp_sink)?;
 - FhBin 为单一确定格式，当前仅支持 `version = 2`；已移除的 version 1 及未来未知版本返回 `UnsupportedVersion`，不做跨版本兼容解析，也不承诺与外部二进制格式兼容。
 - 不提供内存池/Arena API、节点级引用共享与 SIMD 加速（纯安全标量实现）。
 - 不提供 YAML、Lua 绑定、HTTP/WebSocket 或具体业务协议；JSON / TOML / MessagePack 支持为默认启用的格式适配 API（见 [docs/UPGRADE.md](docs/UPGRADE.md)），其他文本文档格式不提供。
+- 库不跟踪 `Cargo.lock`（由消费方 FH workspace 锁定传递依赖）；无 schema 配置由 FH `fh_spec` 承担。
 - 扁平前序布局下数组随机下标访问为 O(i)（不承诺大数组 O(1)）；访问热路径零分配、不 panic（越界/类型不符返回 `None` 或约定默认值）。
 
 ## 性能
@@ -148,7 +170,7 @@ FhBin v2 将载荷明显压缩：MessagePack 其余语料载荷比中位 **1.004
 ```bash
 cargo build
 cargo test                                   # 默认构建（核心 + formats + serde 互操作全部测试）
-cargo test --no-default-features             # 关闭默认 feature（核心零第三方依赖）
+cargo test --no-default-features             # 关闭格式/serde 可选 feature（仅保留 tracing 基础依赖）
 cargo test --no-default-features --features serde   # 仅 serde
 cargo test --no-default-features --features json    # 单独格式 feature（toml / msgpack 同理）
 cargo test --no-default-features --features formats # 仅格式聚合（不含默认以外的额外 feature）
@@ -157,6 +179,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 cargo bench                                  # 核心 FhBin/访问/构造基准 + MessagePack 对照 + 格式基准
 cargo bench --bench formats_bench            # 仅运行 JSON / TOML / MessagePack 格式基准
+python3 bench/tracing_overhead.py            # 无 subscriber tracing 开销与分配门禁（3-run median）
 cargo run --example basic                    # 端到端 API 示例
 python3 bench/run_eidata_compare_median.py 3 # 3 次完整 EiData 对标中位数
 ./bench/run_bench_gate.sh                    # 真实基准 + 门禁（自动检测外部 EiData 仓库）
@@ -182,4 +205,5 @@ CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建、文档
 - [`examples/basic.rs`](examples/basic.rs)：端到端构造、编解码、访问与编辑示例
 - `bench/results/latest.json` / `bench/results/latest_no_default.json` / `bench/results/baseline.json`：完整原始指标、环境快照与基线（含 MessagePack 对照逐语料结果；`latest_no_default.json` 为 `--no-default-features` 核心对照）；`bench/results/formats_latest.json` 为格式适配基准；`bench/results/eidata_compare_baseline.json` 为升级前 v0.1.0 EiData 对标基线，`bench/results/eidata_compare.json` 为当前 3-run median 结果
 - `bench/run_bench_gate.sh`、`bench/run_eidata_compare_median.py`、`bench/check_regression.py`：真实基准门禁、多次中位数汇总与回归检查脚本
-- `CHANGELOG.md`：版本变更记录（0.2.0 格式支持与 FhBin v2）
+- `CHANGELOG.md`：版本变更记录（0.2.0 格式支持与 FhBin v2；0.3.0 统一 tracing 基线）
+- [CONTRIBUTING.md](CONTRIBUTING.md)：贡献指南与 8 库统一 tracing 基线、约束与发布节奏

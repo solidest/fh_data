@@ -14,7 +14,7 @@ jobs:
         with:
           components: miri
       - name: Run core library and decoder tests under Miri
-        run: cargo +nightly miri test --lib --test fhbin --test golden --test fuzz_smoke --test limits
+        run: cargo +nightly miri test --lib --test fhbin --test golden --test fuzz_smoke --test limits --test tracing_contract
       - name: Run format adapter consistency tests under Miri
         run: cargo +nightly miri test --test format_matrix
 

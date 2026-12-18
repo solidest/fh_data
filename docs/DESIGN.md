@@ -3,11 +3,11 @@
 | 项 | 内容 |
 |---|---|
 | 文档名称 | fh_data 技术设计文档 |
-| 版本 | v1.3 |
-| 日期 | 2026-12-16 |
-| 状态 | 核心已实现；外部格式支持 API 已实现（见 §5.1 与 `docs/UPGRADE.md`） |
-| 需求基线 | `docs/PRD.md` v2.3 |
-| 关联文档 | `README.md`、`docs/FHBIN_SPEC.md`（FhBin 格式规范，本文章节 4 为设计说明）、`docs/UPGRADE.md`（JSON / TOML / MessagePack 格式支持升级方案） |
+| 版本 | v1.4 |
+| 日期 | 2026-12-18 |
+| 状态 | 核心已实现；外部格式支持 API 与统一 `tracing` 基线已实现（见 §5.1、§5.2 与 ADR 0003） |
+| 需求基线 | `docs/PRD.md` v2.4 |
+| 关联文档 | `README.md`、`docs/FHBIN_SPEC.md`（FhBin 格式规范，本文章节 4 为设计说明）、`docs/UPGRADE.md`（JSON / TOML / MessagePack 格式支持升级方案）、`docs/adr/0003-tracing-baseline.md`（统一 tracing 基线） |
 
 > 本文档回答"**如何实现** PRD 定义的需求"：数据结构、内存布局、格式布局、API 形态与关键算法。PRD 定义"**做什么**"，两者冲突时以 PRD 为准并修订本文档。FhBin 字节布局的**规范文本**以独立格式规范为唯一事实源，本文第 4 章描述其设计意图与校验流程。
 
@@ -23,7 +23,7 @@
 
 ## 2. 总体架构
 
-单 crate，默认构建启用 `formats`（`json` / `toml` / `msgpack` 与 `serde` 及对应格式依赖）；可通过 `default-features = false`（或关闭默认 feature）排除全部可选依赖，此时核心零第三方依赖。
+单 crate，默认构建启用 `formats`（`json` / `toml` / `msgpack` 与 `serde` 及对应格式依赖）；`tracing` 与 `getrandom` 为必需基础依赖（不通过 feature 关闭）。可通过 `default-features = false`（或关闭默认 feature）排除格式/serde 可选依赖，此时仅保留 `tracing`/`getrandom` 基础依赖。
 
 ```text
 src/
@@ -43,6 +43,7 @@ src/
     encode.rs     FhBin 编码器
     decode.rs     FhBin 解码器
   serde_impl.rs   feature = "serde"：Serialize / Deserialize 适配
+  trace.rs        统一 tracing 基线：Span/字段/错误事件、TraceContext 注入
   format/         外部格式支持适配（JSON / TOML / MessagePack，feature 门控；见 §5.1）
     mod.rs        公共值映射/错误辅助
     json.rs       feature = "json"：JSON 编解码适配
@@ -520,7 +521,7 @@ API 细节约定：
 | `msgpack` | `serde`、`dep:rmp-serde` | MessagePack API |
 | `formats` | `json` + `toml` + `msgpack` | 聚合 feature |
 
-默认构建必须包含 `json`、`toml`、`msgpack` 三类格式 API（经 `default = ["formats"]`）。格式能力隔离在格式模块内，核心 FhBin/访问/构造代码不因启用格式能力改变；通过 `default-features = false` 可关闭默认 feature 并按需启用，此时依赖树无第三方格式依赖且与核心实现一致。
+默认构建必须包含 `json`、`toml`、`msgpack` 三类格式 API（经 `default = ["formats"]`）。格式能力隔离在格式模块内，核心 FhBin/访问/构造代码不因启用格式能力改变；通过 `default-features = false` 可关闭默认 feature 并按需启用，此时依赖树无第三方格式/serde 依赖（`tracing`/`getrandom` 基础依赖除外）且与核心实现一致。
 
 **API 形态**
 
@@ -570,6 +571,23 @@ impl Doc<'_> {
 - **资源限制**：格式 API 提供 `from_*_with_limits(..., DecodeLimits)` 变体（JSON slice/owned、MessagePack borrowed/owned、TOML），按节点数/键数/逻辑分配字节（16B 节点 + 8B KeyRef + aux/暂存字节）限制不可信输入，超限返回 `LimitExceeded`；默认接口走 `DecodeLimits::unlimited()` 且仅保留单次布尔分支。
 - **测试与基准**：`tests/format_json.rs`、`tests/format_toml.rs`、`tests/format_msgpack.rs`、`tests/format_fuzz.rs` 覆盖往返、映射边界、严格语法、重复键、深度 128/129、零拷贝指针归属、owned 无复制、截断/位翻转/随机字节；`tests/conformance_{json,toml,msgpack}.rs` 提供规范一致性用例与参考实现差分；`tests/property_roundtrip.rs` 提供确定性随机文档属性往返与编辑模型；`tests/format_alloc.rs` 验证分配/零拷贝/writer 失败路径；`tests/toml_scanner.rs` 覆盖 TOML 词法深度扫描；`tests/format_limits.rs` 覆盖资源限制；`tests/error_metadata.rs` 锁定错误码/位置/Display；`benches/formats_bench.rs` 为独立固定语料格式基准（结果 `bench/results/formats_latest.json`、基线 `bench/results/formats_baseline.json`、报告 `docs/FORMAT_BENCHMARK_REPORT.md`），`bench/check_regression.py` 对语料校验和/吞吐/分配数做门禁。
 - **发布版本与 MSRV**：0.2.0；`rust-version = "1.85"`（受 `rmp-serde`/`rmpv` 1.85 MSRV 与核心 `const` 数值转位 API 1.83 约束，高于 `serde_json` 1.71 / `toml` 1.66；适用于库及正常依赖，dev-dependencies 如 `zerompk` 需更新工具链）。
+
+### 5.2 统一 `tracing` 故障追溯基线（0.3.0 实现）
+
+> 对应 FastHIL ARCHITECTURE §8.11、REQ-OPS-011、REQ-FLT-008、AC-09 与 ADR 0003；`tracing = "0.1"` 与 `getrandom = "0.4"` 为必需默认依赖，不提供关闭 feature。
+
+**API 与上下文**
+
+- 公开 `TraceContext { trace_id: u128, span_id: u64, trace_flags: u8 }`（`TraceContext::new` 将 0 归一化为 1）及 `with_trace_context(ctx, f)`：线程局部 `Cell<Option<TraceContext>>` + RAII 恢复，无锁、无堆分配、可嵌套；主要用于上层（`fh_rpc`/`fh_core`）向 `fh_data` 注入当前 25 字节 trace context。
+- 字段统一：`fh.trace_id`（32 位小写 hex）、`fh.span_id`（16 位小写 hex）、`fh.parent_span_id`（16 位小写 hex，根 Span 不记录）、`fh.trace_flags`（u8，默认 `0x01`）。十六进制格式化到栈上 `[u8; 32]/[u8; 16]` 后以借用 `&str` 传入 `tracing::span!`，热路径零堆分配。
+- 根 Span 使用 `getrandom::fill` 生成非零 u128/u64（失败回退为 1）；仅在 `tracing::span_enabled!(Level::TRACE)` 为真时执行。有当前上下文时继承 `trace_id`/`trace_flags` 并设置 `parent_span_id=当前 span_id`，新生成 `span_id`；Span 作用域期间将当前上下文入栈/恢复，嵌套调用自动继承。
+
+**Span 与错误事件**
+
+- Span 均为 `trace` 级：`fh_data.decode`（FhBin 解码公共入口）、`fh_data.encode`（FhBin 编码入口）、`fh_data.from_json`/`to_json`、`fh_data.from_toml`/`to_toml`、`fh_data.from_msgpack`/`to_msgpack`；使用 `#[inline(always)]` 的 `span_enabled!` 热检查 + `#[cold] #[inline(never)]` 的 Span 构造/错误事件慢路径，避免把埋点宏代码内联进编解码热循环。
+- 错误路径在返回前于当前 Span 内输出事件：`target="fh_data"`、消息 `"fh_data.error"`，字段 `code`（`ErrorCode::name()` 静态 str）、`pos`（可选 u64）、`operation`、`format`（`fhbin`/`json`/`toml`/`msgpack`）、`bytes`（可选 usize）；`InvalidStructure`/`LengthOverflow`/`InvalidOperation` 为 `error`，其余（语法/UTF-8/重复键/限制/不可表示等）为 `warn`。`record_result` 只在 `Err` 分支调用冷路径，不构造格式化字符串，保留 `Result`/错误码/位置语义。
+- 无 subscriber 时 `span_enabled!` 返回 false，跳过随机数与字段构造；`bench/tracing_overhead.py` 在同一 release 测试二进制中测量“Span 检查 + 错误分支”相对实际操作耗时的开销（3 次运行指标中位数，全部 ≤0.13%），并配对基线版本验证分配次数/字节无新增；`bench/check_regression.py` 校验 `bench/results/tracing_overhead.json` 的 ≤1% 与无分配回归门禁。
+- 库不依赖 `tracing-subscriber`/exporter、不初始化全局 subscriber、不写 stdout/stderr；测试 dev-dependency 使用 `tracing-subscriber` 验证兼容性，`tests/tracing_contract.rs` 校验 Span 名称/级别/字段、上下文继承/覆盖、错误事件字段/所在 Span、无 subscriber 行为。
 
 ## 6. 关键算法
 
@@ -696,7 +714,7 @@ PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与�
 | M3 编辑与构造器 | `doc_mut.rs`、`builder.rs` | 编辑语义、freeze、复用与吞吐达标 |
 | M4 数值、比较、可选 serde | `num.rs`、`doc.rs` 比较、`serde/` | 功能验收通过 |
 | M5 性能调优与基准门禁 | `benches/`、`fhbin` 优化、分层阈值复核 | 第 6 章指标达成或偏差受控 |
-| M6 格式支持 API（已实现） | `format/*`、`error.rs`、feature 声明 | 默认构建包含三类格式 API 与依赖；导入导出、映射与错误测试通过；`--no-default-features` 无第三方依赖 |
+| M6 格式支持 API（已实现） | `format/*`、`error.rs`、feature 声明 | 默认构建包含三类格式 API 与依赖；导入导出、映射与错误测试通过；`--no-default-features` 无格式/serde 依赖（保留 tracing 基础依赖） |
 | M7 格式性能与加固（已实现） | `format/*` 零拷贝优化、格式基准与 fuzz | JSON / MessagePack 零拷贝与格式基准完成；feature 矩阵与畸形输入测试通过 |
 
 ## 11. 风险与应对（实现视角）

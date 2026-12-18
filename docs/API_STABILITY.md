@@ -32,13 +32,19 @@
 3. **语义化版本**：1.0 之前，破坏性公共 API 变更须递增次版本号并在
    `CHANGELOG.md` 的 `Changed` / `Removed` 中明确列出；1.0 起遵循 SemVer
    （破坏性变更仅进入主版本）。
-4. **下一版本目标**：下一版本发布（0.3.0 或 1.0.0，由发布计划确定）起将公共 API
-   视为冻结基线，新增能力以兼容方式追加，破坏性变更需走 ADR/评审流程并同步更新
+4. **下一版本目标**：0.3.0 起将公共 API 视为冻结基线（0.3.0 已引入 tracing 基线公开项），新增能力以兼容方式追加，破坏性变更需走 ADR/评审流程并同步更新
    下游依赖基线（`DEPENDENCY_BASELINE.md` / `dependencies.lock.toml`）。
 5. **不跟踪 `Cargo.lock`**：库本身不提交 `Cargo.lock`（作为库基线约定），传递依赖
    由消费方 workspace 的锁文件固化（见 UP-03）。
 
-## 3. 变更检查清单
+## 3. 0.3.0 公共 API 变更（tracing 基线）
+
+- 新增公开项：`TraceContext { trace_id: u128, span_id: u64, trace_flags: u8 }`、`TraceContext::new`、`with_trace_context`。
+- 无删除或签名修改；`Doc`/`Error`/FhBin/格式 API 保持兼容。
+- 默认依赖新增 `tracing = "0.1"`、`getrandom = "0.4"`（必需基础依赖，不通过 feature 关闭）；`default-features = false` 仍可裁剪格式与 `serde` 依赖。
+- 公共 API 快照已随 0.3.0 重新生成，详见 `api/fh_data.api` 与 `CHANGELOG.md`。
+
+## 4. 变更检查清单
 
 - [ ] `python3 scripts/api_snapshot.py --update` 更新 `api/fh_data.api`
 - [ ] `python3 scripts/api_snapshot.py` 通过

@@ -351,6 +351,7 @@ impl Doc<'_> {
 7. **错误与 I/O**：新增 `UnsupportedType`、`UnsupportedValue`、`InvalidKeyType`、`ValueOutOfRange`、`InvalidSyntax` 已记录于 `docs/ERROR_CODES.md`；`write_json` / `write_msgpack` 的底层 `io::Write` 失败映射为 `InvalidOperation`，写出前先完成文档校验避免部分输出。
 
 8. **外部格式资源限制（后置完善）**：复用现有 `DecodeLimits`，新增 `from_json_with_limits`、`from_json_slice_with_limits`、`from_json_owned_with_limits`、`from_msgpack_with_limits`、`from_msgpack_owned_with_limits`、`from_toml_with_limits`；按节点数/键数/逻辑分配字节（节点 16B、KeyRef 8B + aux/转义暂存）约束不可信输入，超限返回 `LimitExceeded`；默认入口保持不受限且不改变正常路径行为。限制说明见 README/DESIGN，测试见 `tests/format_limits.rs`。
+10. **0.3.0 tracing 基线（后置依赖调整）**：按 FastHIL ARCHITECTURE §8.11 / ADR 0003，`tracing = "0.1"` 与 `getrandom = "0.4"` 成为必需默认依赖（不通过 feature 关闭），新增 trace 级 Span/错误事件与 `TraceContext`/`with_trace_context`；上文的“核心零第三方依赖”表述由“关闭格式/serde 依赖后仅保留 tracing 基础依赖”取代。
 9. **测试与基准工程完善（后置加固）**：新增 JSON/TOML/MessagePack curated conformance 用例与参考实现差分（`tests/conformance_*.rs`）；确定性属性往返/编辑模型测试（`tests/property_roundtrip.rs`）；格式分配、零拷贝、短写/失败 writer 测试（`tests/format_alloc.rs`）；TOML 词法深度扫描测试（`tests/toml_scanner.rs`）；错误元数据测试（`tests/error_metadata.rs`）；API 契约、并发读与 doctests/compile-fail 示例（`tests/contract.rs`、`crate/format` 文档）；FhBin 整数边界 golden 与嵌套数组索引测试（`tests/encoder_boundaries.rs`）。Fuzz 目标新增 `fhbin_encode`、`docmut_edit` 并扩展格式 writer 覆盖；CI 增加跨平台（Linux/macOS/Windows）、覆盖率上传、fuzz 构建检查、doc tests 与 1.85 库目标 MSRV 检查；格式基准新增 `formats_baseline.json` 固定语料校验和/吞吐/分配数门禁。
 
 *升级方案结束。实施过程中若发现与 PRD/DESIGN 不一致，以 PRD 需求为准并同步修订本文档与 DESIGN。*

@@ -42,59 +42,85 @@ impl DecodeLimits {
 }
 
 /// Decodes a FhBin document borrowing the input buffer (zero-copy).
+#[inline(always)]
 pub fn decode(input: &[u8]) -> Result<Doc<'_>> {
-    let (nodes, keys) = decode::decode_into(input)?;
-    Ok(Doc {
-        store: Store {
-            nodes,
-            keys,
-            owned: Vec::new(),
-            borrowed: input,
-            aux: Vec::new(),
-        },
-    })
+    let _span = crate::trace::span_decode();
+    let res = match decode::decode_into(input) {
+        Ok((nodes, keys)) => Ok(Doc {
+            store: Store {
+                nodes,
+                keys,
+                owned: Vec::new(),
+                borrowed: input,
+                aux: Vec::new(),
+            },
+        }),
+        Err(e) => Err(e),
+    };
+    crate::trace::record_result("decode", "fhbin", Some(input.len()), &res);
+    res
 }
 
 /// Decodes a FhBin document with explicit resource limits (zero-copy).
+#[inline(always)]
 pub fn decode_with_limits(input: &[u8], limits: DecodeLimits) -> Result<Doc<'_>> {
-    let (nodes, keys) = decode::decode_into_limits(input, limits)?;
-    Ok(Doc {
-        store: Store {
-            nodes,
-            keys,
-            owned: Vec::new(),
-            borrowed: input,
-            aux: Vec::new(),
-        },
-    })
+    let _span = crate::trace::span_decode();
+    let res = match decode::decode_into_limits(input, limits) {
+        Ok((nodes, keys)) => Ok(Doc {
+            store: Store {
+                nodes,
+                keys,
+                owned: Vec::new(),
+                borrowed: input,
+                aux: Vec::new(),
+            },
+        }),
+        Err(e) => Err(e),
+    };
+    crate::trace::record_result("decode", "fhbin", Some(input.len()), &res);
+    res
 }
 
 /// Decodes a FhBin document, taking ownership of the input buffer.
+#[inline(always)]
 pub fn decode_owned(input: Vec<u8>) -> Result<Doc<'static>> {
-    let (nodes, keys) = decode::decode_into(&input)?;
-    Ok(Doc {
-        store: Store {
-            nodes,
-            keys,
-            owned: input,
-            borrowed: &[],
-            aux: Vec::new(),
-        },
-    })
+    let _span = crate::trace::span_decode();
+    let len = input.len();
+    let res = match decode::decode_into(&input) {
+        Ok((nodes, keys)) => Ok(Doc {
+            store: Store {
+                nodes,
+                keys,
+                owned: input,
+                borrowed: &[],
+                aux: Vec::new(),
+            },
+        }),
+        Err(e) => Err(e),
+    };
+    crate::trace::record_result("decode", "fhbin", Some(len), &res);
+    res
 }
 
 /// Decodes an owned FhBin input with explicit resource limits.
+#[inline(always)]
 pub fn decode_owned_with_limits(input: Vec<u8>, limits: DecodeLimits) -> Result<Doc<'static>> {
-    let (nodes, keys) = decode::decode_into_limits(&input, limits)?;
-    Ok(Doc {
-        store: Store {
-            nodes,
-            keys,
-            owned: input,
-            borrowed: &[],
-            aux: Vec::new(),
-        },
-    })
+    let _span = crate::trace::span_decode();
+    let len = input.len();
+    let res = match decode::decode_into_limits(&input, limits) {
+        Ok((nodes, keys)) => Ok(Doc {
+            store: Store {
+                nodes,
+                keys,
+                owned: input,
+                borrowed: &[],
+                aux: Vec::new(),
+            },
+        }),
+        Err(e) => Err(e),
+    };
+    crate::trace::record_result("decode", "fhbin", Some(len), &res);
+    res
 }
 
 /// Encodes a document to FhBin bytes.
