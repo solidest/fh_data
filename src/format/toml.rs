@@ -1,4 +1,6 @@
-use super::{check_input_len, check_output_len, validate_unique, StackFmt};
+use super::{
+    check_input_len, check_output_len, validate_unique, validate_unique_with_budget, StackFmt,
+};
 use crate::builder::DocBuilder;
 use crate::doc::{Doc, NodeView};
 use crate::error::{Error, ErrorCode, Result};
@@ -25,12 +27,15 @@ impl Doc<'static> {
 
     /// Parses TOML text with explicit node/key/allocation limits.
     ///
-    /// Limits are enforced during DOM conversion and, when finite
-    /// `max_alloc_bytes` is set, also as a cheap pre-parse input-byte ceiling
-    /// `max_alloc_bytes * 2 + 4096` before handing the source to the TOML
-    /// parser (parsing is not incremental, so a caller wanting a strict parser
-    /// memory cap must set `max_alloc_bytes`; `usize::MAX` disables the
-    /// ceiling).
+    /// Limits are enforced during DOM conversion. As a cheap parser-side
+    /// mitigation for finite `max_alloc_bytes`, a heuristic pre-parse ceiling
+    /// `max_alloc_bytes + 4096` is applied to effective source bytes
+    /// (excluding whitespace and comments outside strings). This is an input
+    /// length heuristic, not a hard parser-memory guarantee: `toml_edit` is
+    /// not incremental and may allocate a multiple of the effective input
+    /// size before conversion. Callers needing strict parser memory bounds
+    /// should also enforce an external input-length cap; `usize::MAX` disables
+    /// the heuristic.
     ///
     /// ```
     /// use fh_data::{DecodeLimits, Doc, ErrorCode};
@@ -80,19 +85,44 @@ impl Doc<'static> {
 /// Nesting depth above which TOML parsing runs on a dedicated large stack.
 const DEEP_PARSE_THRESHOLD: usize = 16;
 
+fn toml_effective_bytes(src: &str) -> usize {
+    let b = src.as_bytes();
+    let mut i = 0usize;
+    let mut count = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'#' {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            let start = i;
+            skip_toml_string(b, &mut i);
+            count = count.saturating_add(i - start);
+            continue;
+        }
+        if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+            i += 1;
+            continue;
+        }
+        count = count.saturating_add(1);
+        i += 1;
+    }
+    count
+}
+
 fn from_toml_impl<const TRACK: bool>(
     src: &str,
     limits: DecodeLimits,
 ) -> Result<(Doc<'static>, Option<SourceMap>)> {
     check_input_len(src.len())?;
     if !limits.is_unlimited() {
-        // Cheap pre-parse guard so a finite allocation budget bounds the
-        // parser's own working set before toml_edit builds the full DOM.
-        let byte_cap = limits
-            .max_alloc_bytes
-            .saturating_mul(2)
-            .saturating_add(4096);
-        if src.len() > byte_cap {
+        // Cheap input-length heuristic excluding whitespace/comments outside
+        // strings. This mitigates but does not guarantee parser-side memory.
+        let byte_cap = limits.max_alloc_bytes.saturating_add(4096);
+        if toml_effective_bytes(src) > byte_cap {
             return Err(Error::simple(ErrorCode::LimitExceeded));
         }
     }
@@ -136,8 +166,19 @@ fn parse_toml_owned<const TRACK: bool>(
         TRACK,
     )?;
     check_toml_limits(&builder, limits, limited)?;
+    let max_scratch = if limited {
+        let base = builder
+            .nodes
+            .len()
+            .saturating_mul(core::mem::size_of::<crate::node::Node>())
+            .saturating_add(builder.keys.len().saturating_mul(8))
+            .saturating_add(builder.aux.len());
+        limits.max_alloc_bytes.saturating_sub(base)
+    } else {
+        usize::MAX
+    };
     let doc = builder.finish()?;
-    validate_unique(&doc)?;
+    validate_unique_with_budget(&doc, max_scratch)?;
     Ok((doc, map.map(SourceMapBuilder::finish)))
 }
 
@@ -649,9 +690,14 @@ fn convert_toml_table(
         // Root table spans from toml_edit may be Some(0..0); the root node
         // always covers the entire source document.
         span.or_else(|| toml_table_range(table))
+    } else if non_empty_span(table.span()).is_some() {
+        // Explicit table span covers header/members; do not pull in a parent
+        // array/key hint.
+        toml_table_range(table)
     } else {
+        // Implicit/dotted table: synthesize member range and include its own
+        // key hint so the span starts at the dotted key.
         let mut range = toml_table_range(table);
-        extend_span(&mut range, span.clone());
         extend_span(&mut range, key_hint);
         range
     };
@@ -757,29 +803,20 @@ fn convert_toml_value(
             }
             builder.begin_array()?;
             check_toml_limits(builder, limits, limited)?;
-            let child_hint = if track {
-                non_empty_span(span.clone()).or_else(|| key_hint.clone())
-            } else {
-                None
-            };
             for item in arr.iter() {
-                convert_toml_value(
-                    item,
-                    builder,
-                    depth + 1,
-                    limits,
-                    limited,
-                    child_hint.clone(),
-                    map,
-                    track,
-                )?;
+                convert_toml_value(item, builder, depth + 1, limits, limited, None, map, track)?;
             }
             builder.end_array()?;
             let range = if track {
-                let mut range = toml_value_range(value);
-                extend_span(&mut range, non_empty_span(span.clone()));
-                extend_span(&mut range, key_hint);
-                range
+                if let Some(own) = non_empty_span(span.clone()) {
+                    Some(own)
+                } else {
+                    let mut range = toml_value_range(value);
+                    if range.is_none() {
+                        range = non_empty_span(key_hint);
+                    }
+                    range
+                }
             } else {
                 None
             };
@@ -815,10 +852,15 @@ fn convert_toml_value(
             }
             builder.end_object()?;
             let range = if track {
-                let mut range = toml_inline_range(inline);
-                extend_span(&mut range, non_empty_span(span.clone()));
-                extend_span(&mut range, key_hint);
-                range
+                if let Some(own) = non_empty_span(span.clone()) {
+                    Some(own)
+                } else {
+                    // Implicit dotted inline table: synthesize member range
+                    // and include its own key hint.
+                    let mut range = toml_inline_range(inline);
+                    extend_span(&mut range, key_hint);
+                    range
+                }
             } else {
                 None
             };

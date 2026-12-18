@@ -337,7 +337,15 @@ impl DocMemory {
             let dict = self
                 .key_count
                 .saturating_mul(core::mem::size_of::<(u64, &[u8])>());
-            wide.saturating_add(dict)
+            let validate_cap = self
+                .key_count
+                .saturating_mul(3)
+                .saturating_div(2)
+                .checked_next_power_of_two()
+                .unwrap_or(usize::MAX)
+                .max(8);
+            let validate = validate_cap.saturating_mul(core::mem::size_of::<u64>());
+            wide.saturating_add(dict).saturating_add(validate)
         } else {
             0
         };

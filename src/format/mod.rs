@@ -37,6 +37,14 @@ pub(crate) fn validate_unique(doc: &Doc<'_>) -> Result<()> {
     validate::validate_object_keys_unique(&view)
 }
 
+/// Validates object key uniqueness with a remaining scratch-byte budget.
+#[cfg(any(feature = "json", feature = "toml", feature = "msgpack"))]
+#[inline]
+pub(crate) fn validate_unique_with_budget(doc: &Doc<'_>, max_scratch_bytes: usize) -> Result<()> {
+    let view = doc.view();
+    validate::validate_object_keys_unique_with_budget(&view, max_scratch_bytes)
+}
+
 /// Length of the document's primary byte buffer (owned or borrowed).
 #[cfg(any(feature = "json", feature = "msgpack"))]
 #[inline]

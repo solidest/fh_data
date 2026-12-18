@@ -243,12 +243,18 @@ impl KeySet {
         }
     }
 
-    fn reset(&mut self, members: u32) {
-        let cap = (members as usize)
+    #[inline]
+    fn cap_for(members: u32) -> usize {
+        (members as usize)
             .saturating_mul(3)
             .saturating_div(2)
-            .next_power_of_two()
-            .max(8);
+            .checked_next_power_of_two()
+            .unwrap_or(usize::MAX)
+            .max(8)
+    }
+
+    fn reset(&mut self, members: u32) {
+        let cap = Self::cap_for(members);
         if self.slots.len() < cap {
             let old_len = self.slots.len();
             self.slots.resize(cap, u64::MAX);
@@ -292,7 +298,11 @@ impl KeySet {
     }
 }
 
-fn validate_objects_unique(view: &View<'_>, min_members: u32) -> Result<()> {
+fn validate_objects_unique(
+    view: &View<'_>,
+    min_members: u32,
+    max_scratch_bytes: usize,
+) -> Result<()> {
     let nodes = view.nodes;
     let mut keyset = KeySet::new();
     for (i, &node) in nodes.iter().enumerate() {
@@ -322,6 +332,12 @@ fn validate_objects_unique(view: &View<'_>, min_members: u32) -> Result<()> {
                 }
             }
         } else {
+            let cap = KeySet::cap_for(m);
+            if keyset.slots.len() < cap
+                && cap.saturating_mul(core::mem::size_of::<u64>()) > max_scratch_bytes
+            {
+                return Err(Error::simple(ErrorCode::LimitExceeded));
+            }
             keyset.reset(m);
             let mut c = i + 1;
             for _ in 0..m {
@@ -341,7 +357,15 @@ fn validate_objects_unique(view: &View<'_>, min_members: u32) -> Result<()> {
 }
 
 pub(crate) fn validate_object_keys_unique(view: &View<'_>) -> Result<()> {
-    validate_objects_unique(view, 2)
+    validate_objects_unique(view, 2, usize::MAX)
+}
+
+#[cfg(any(feature = "json", feature = "toml", feature = "msgpack"))]
+pub(crate) fn validate_object_keys_unique_with_budget(
+    view: &View<'_>,
+    max_scratch_bytes: usize,
+) -> Result<()> {
+    validate_objects_unique(view, 2, max_scratch_bytes)
 }
 
 /// Fast deterministic 32-bit key hash for validation. Collisions are always

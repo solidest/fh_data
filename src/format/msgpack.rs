@@ -1,4 +1,7 @@
-use super::{check_input_len, check_output_len, io_write_error, primary_len, validate_unique};
+use super::{
+    check_input_len, check_output_len, io_write_error, primary_len, validate_unique,
+    validate_unique_with_budget,
+};
 use crate::builder::DocBuilder;
 use crate::doc::{Doc, NodeView, Store};
 use crate::error::{Error, ErrorCode, Result};
@@ -161,8 +164,20 @@ fn parse_msgpack_doc(buf: &[u8], limits: DecodeLimits) -> Result<Doc<'_>> {
     if p.pos != p.buf.len() {
         return Err(Error::new(ErrorCode::InvalidStructure, p.pos as u32));
     }
+    let max_scratch = if p.limited {
+        let base = p
+            .builder
+            .nodes
+            .len()
+            .saturating_mul(core::mem::size_of::<crate::node::Node>())
+            .saturating_add(p.builder.keys.len().saturating_mul(8))
+            .saturating_add(p.builder.aux.len());
+        p.limits.max_alloc_bytes.saturating_sub(base)
+    } else {
+        usize::MAX
+    };
     let doc = p.builder.finish()?;
-    validate_unique(&doc)?;
+    validate_unique_with_budget(&doc, max_scratch)?;
     Ok(doc)
 }
 

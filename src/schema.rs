@@ -575,10 +575,11 @@ fn json_escape(s: &str, out: &mut String) {
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-/// Encodes bytes that are not valid UTF-8 for JSON output: valid UTF-8
-/// scalar values are preserved (with literal `~` escaped as `~0` only inside
-/// this non-UTF-8 byte string), and each invalid byte becomes lowercase `~xx`.
-fn encode_invalid_utf8_lossless(bytes: &[u8]) -> String {
+/// Encodes arbitrary bytes as a deterministic, injective UTF-8 string for
+/// JSON output: valid UTF-8 scalar values are preserved, every literal `~`
+/// becomes `~0`, and each invalid UTF-8 byte becomes lowercase `~xx`.
+/// Because `~` is escaped, `~xx` sequences are unambiguous.
+fn encode_bytes_lossless(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     let mut i = 0usize;
     while i < bytes.len() {
@@ -601,17 +602,12 @@ fn encode_invalid_utf8_lossless(bytes: &[u8]) -> String {
     out
 }
 
-/// Writes raw bytes as a JSON string. Valid UTF-8 is emitted with ordinary
-/// JSON escaping (unchanged text/key); only byte strings containing invalid
-/// UTF-8 use the documented lossless `~xx` escape extension.
+/// Writes raw bytes (text or byte strings) as a JSON string using the
+/// injective `~0`/`~xx` encoding above. All schema text and keys use this
+/// path so distinct byte sequences never collide.
 fn write_json_bytes(bytes: &[u8], out: &mut String) {
-    match core::str::from_utf8(bytes) {
-        Ok(s) => json_escape(s, out),
-        Err(_) => {
-            let encoded = encode_invalid_utf8_lossless(bytes);
-            json_escape(&encoded, out);
-        }
-    }
+    let encoded = encode_bytes_lossless(bytes);
+    json_escape(&encoded, out);
 }
 
 fn dec_literal(v: f64) -> Option<&'static str> {
@@ -642,7 +638,7 @@ fn write_json_value(v: &Value, out: &mut String) {
             let _ = write!(out, "{i}");
         }
         Value::Dec(f) => write_dec_number_or_label(*f, out),
-        Value::Text(s) => json_escape(s, out),
+        Value::Text(s) => write_json_bytes(s.as_bytes(), out),
         Value::TextBytes(b) | Value::Bytes(b) => write_json_bytes(b, out),
         Value::Array(items) => {
             out.push('[');

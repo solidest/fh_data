@@ -91,11 +91,11 @@
 - 非 UTF-8 键的每个非法字节（均 ≥ 0x80）编码为 `~xx`（小写两位十六进制），例如键 `[0xff, b'/', b'~', 0x80]` → `/~ff~1~0~80`；
 - 因为标准转义下字面 `~` 始终写成 `~0`，`~8x`..`~fx` 不会与合法 UTF-8 键冲突；解析器对 `~0`/`~1`/`~xx` 之外或非法十六进制转义返回 `InvalidPath`（`Doc::pointer` 返回 `None`）。
 - `SourceMap::line_col` 对超出 `source_len()` 的偏移或落在多字节 UTF-8 续字节上的偏移返回 `None`（列按 Unicode 标量计数，仅接受字符边界；`source_len()` 自身可作为 EOF 边界查询）。
-- `Schema::to_json_schema` 输出始终是合法 JSON：非有限 `Dec`（枚举值与边界）以确定字符串 `"NaN"`/`"inf"`/`"-inf"` 表示（不再是 `null` 或非法 JSON 字面量）；属性键与任意字节文本使用 `~0`/`~xx` 无损编码。
-- `DocMemory::to_decode_limits` 在 `key_count > 32` 时将宽对象校验 scratch 最坏预算 `(key_count + key_count/2) × 8` 字节与字典去重 scratch 预算 `key_count × size_of::<(u64, &[u8])>()` 字节计入 `max_alloc_bytes`，使派生限制可解码源文档本身；解码器在分配字典去重 scratch 前执行对应预算检查（超限 `LimitExceeded`）。
-- JSON 转义解析在每次追加前检查 scratch 预算（含已保留容量），超限立即 `LimitExceeded`；TOML `from_*_with_limits` 在有限 `max_alloc_bytes` 下先执行输入字节上限 `max_alloc_bytes * 2 + 4096` 的廉价预检查（不是增量解析；需要严格解析器内存上限时须设置有限 `max_alloc_bytes`），转换期仍执行节点/键/aux 精确限制。
+- `Schema::to_json_schema` 输出始终是合法 JSON：非有限 `Dec`（枚举值与边界）以确定字符串 `"NaN"`/`"inf"`/`"-inf"` 表示（不再是 `null` 或非法 JSON 字面量）；所有经由字节路径输出的文本、属性键与 required 键统一使用单射 `~0`/`~xx` 编码（字面 `~` → `~0`，非法 UTF-8 字节 → `~xx`），不同字节序列不会碰撞。
+- `DocMemory::to_decode_limits` 在 `key_count > 32` 时将宽对象校验 scratch 最坏预算 `(key_count + key_count/2) × 8` 字节、字典去重 scratch 预算 `key_count × size_of::<(u64, &[u8])>()` 字节与外部格式 `validate_unique` KeySet 预算 `(key_count*3/2).next_power_of_two() × 8` 字节计入 `max_alloc_bytes`；解码器与 JSON/TOML/MessagePack 解析器在分配相应 scratch 前执行预算检查（超限 `LimitExceeded`）。
+- JSON 转义解析在每次追加前检查完整峰值预算（包括保留 scratch 容量与待复制到 aux 的字节），超限立即 `LimitExceeded`；TOML `from_*_with_limits` 在有限 `max_alloc_bytes` 下先执行有效内容（跳过字符串外空白/注释）字节上限 `max_alloc_bytes + 4096` 的启发式预检查（不是解析器内存硬上限，`toml_edit` 非增量；需要严格解析器内存上限时须额外实施外部输入长度上限），转换期仍执行节点/键/aux 精确限制。
 - `Patch::apply`/`validate` 与 `Schema::apply_defaults` 共用 `value_to_doc`，会递归校验 `Value::Object` 键唯一性，重复键返回 `DuplicateKey`（不会生成非法文档）。
-- `Diff::to_bytes` 对条目值使用无损编码（任意原始 Text/Bin 字节与重复对象键均可区分），不返回错误或写入哨兵字节；`Diff::to_bytes` 输出仍是确定性的。
+- `Diff::to_bytes` 使用 `fh_data.diff.v2\0` 前缀（0.4.3 起）与无损条目值编码（任意原始 Text/Bin 字节与重复对象键均可区分），不返回错误或写入哨兵字节；输出确定性。旧 `v1` 载荷（canonical 前缀）与 v2 不兼容，由前缀区分。
 
 ## 位置与辅助字段约定
 

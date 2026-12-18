@@ -316,10 +316,12 @@ impl Diff {
         self.to_patch().apply(old)
     }
 
-    /// Deterministic byte serialization of the diff entries (for audit/equality).
+    /// Deterministic lossless byte serialization of the diff entries
+    /// (`fh_data.diff.v2\0`; v2 changed the value payload encoding from
+    /// canonical bytes to the raw-byte lossless encoding).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend_from_slice(b"fh_data.diff.v1\0");
+        out.extend_from_slice(b"fh_data.diff.v2\0");
         out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
         for e in &self.entries {
             out.push(match e.kind {

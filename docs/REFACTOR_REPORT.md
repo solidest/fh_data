@@ -188,7 +188,17 @@ MSRV 1.85 检查与 Miri/fuzz smoke 见发布前执行记录；`fuzz_smoke` 与�
 5. TOML 点号隐式内联表 SourceMap 区间合成（测试 `toml_dotted_inline_tables_have_source_spans`）。
 6. `Diff::to_bytes` 无损字节编码（测试 `diff_to_bytes_preserves_raw_bytes_and_duplicate_keys`）。
 7. `Patch`/`apply_defaults` 重复对象键返回 `DuplicateKey`（测试 `patch_and_defaults_reject_duplicate_object_keys`）。
-8. `Schema::to_json_schema` 合法 UTF-8 文本/键保持普通转义，仅非法 UTF-8 字节用 `~xx`（测试 `json_schema_output_is_valid_json_for_special_values_and_raw_keys` 更新）。
+8. `Schema::to_json_schema` 合法 UTF-8 文本/键保持普通转义，仅非法 UTF-8 字节用 `~xx`（测试 `json_schema_output_is_valid_json_for_special_values_and_raw_keys` 更新；0.4.3 进一步统一为所有字节路径 `~0`/`~xx` 单射编码）。
+
+## 8. 0.4.3 第三轮评审问题修复
+
+1. TOML 数组子项不再继承父数组 span；`key_hint` 仅在节点自身 span 缺失时作为回退（显式内联表/数组不扩大区间），新增数组元素 span 回归测试。
+2. `Schema::to_json_schema` 所有字节路径（Text/TextBytes/Bytes/属性键/required）统一 `~0`/`~xx` 单射编码，修复 `~80` / `[0x80]`、`~ff` / `[0xff]` 等碰撞；文档与测试同步。
+3. JSON `reserve_scratch` 预算计入保留容量与待复制 aux 字节，`need <= cap` 分支同样校验；新增 50 KB 峰值预算测试。
+4. TOML 预检查改为跳过字符串外注释/空白的有效字节启发式上限 `max_alloc_bytes + 4096`，不再误拒大量注释/空白文档；注释与 API 文档明确指出其非解析器内存硬上限。
+5. JSON/TOML/MessagePack 宽对象 `validate_unique` KeySet scratch 通过剩余 `max_alloc_bytes` 预算约束；`DocMemory::to_decode_limits` 同步计入，新增三格式宽对象预算回归测试。
+6. `Diff::to_bytes` 前缀升级为 `fh_data.diff.v2\0`，明确与旧 canonical 载荷不兼容；设计/ADR/错误码文档同步。
+7. Schema 转义文档、ADR 与测试断言统一更新为单射 `~0`/`~xx` 约定。
 
 *报告结束。*
 

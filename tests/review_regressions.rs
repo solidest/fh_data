@@ -491,7 +491,7 @@ fn dictionary_scratch_is_bounded_and_counted_in_derived_limits() {
     let mem = doc.memory_usage();
     let limits = DecodeLimits::from_memory_usage(&mem);
     let base = mem.node_storage_bytes + mem.key_table_bytes;
-    assert!(limits.max_alloc_bytes >= base + 480 + 40 * 24);
+    assert!(limits.max_alloc_bytes >= base + 480 + 40 * 24 + 64 * 8);
     assert_eq!(decode_with_limits(&bytes, limits).unwrap(), doc);
 }
 
@@ -527,6 +527,31 @@ fn json_scratch_is_bounded_during_escaped_string_and_key_parsing() {
         }
     )
     .is_ok());
+
+    // Budget accounts for both retained scratch capacity and the pending copy
+    // into aux: a ~50 KB escaped payload needs > 100 KB peak, not 50 KB.
+    let mid_len = if cfg!(miri) { 500 } else { 50_000 };
+    let mid_escapes = "\\n".repeat(mid_len);
+    let mid_src = format!("\"{mid_escapes}\"");
+    let base = 16usize; // one scalar root node
+    let tight = DecodeLimits {
+        max_nodes: 2,
+        max_keys: 0,
+        max_alloc_bytes: base + mid_len * 8 / 5,
+    };
+    assert_eq!(
+        Doc::from_json_with_limits(&mid_src, tight)
+            .unwrap_err()
+            .code(),
+        ErrorCode::LimitExceeded
+    );
+    let roomy = DecodeLimits {
+        max_nodes: 2,
+        max_keys: 0,
+        max_alloc_bytes: base + mid_len * 4,
+    };
+    let decoded = Doc::from_json_with_limits(&mid_src, roomy).unwrap();
+    assert_eq!(decoded.root().as_str().unwrap().len(), mid_len);
 }
 
 #[cfg(feature = "toml")]
@@ -543,6 +568,17 @@ fn toml_limits_reject_oversized_input_before_parsing() {
         Doc::from_toml_with_limits(&big, limits).unwrap_err().code(),
         ErrorCode::LimitExceeded
     );
+    // Comments/whitespace do not count toward the effective-byte heuristic:
+    // a small document with a large comment is accepted.
+    let commented = format!("a = 1\n{}", "#".repeat(7000));
+    let small_limits = DecodeLimits {
+        max_nodes: 10,
+        max_keys: 10,
+        max_alloc_bytes: 1024,
+    };
+    let doc = Doc::from_toml_with_limits(&commented, small_limits).unwrap();
+    assert_eq!(doc.get_path("a").unwrap().as_i64(), Some(1));
+
     // Syntax errors on small inputs still take priority over limit checks.
     assert_eq!(
         Doc::from_toml_with_limits(
@@ -600,6 +636,8 @@ fn diff_to_bytes_preserves_raw_bytes_and_duplicate_keys() {
     let d_fd = text_doc(&[0xfd]);
     let bytes1 = diff(&d_ff, &d_fe).to_bytes();
     let bytes2 = diff(&d_ff, &d_fd).to_bytes();
+    assert!(bytes1.starts_with(b"fh_data.diff.v2\0"));
+    assert!(!bytes1.starts_with(b"fh_data.diff.v1\0"));
     assert_ne!(bytes1, bytes2);
     assert_eq!(bytes1, diff(&d_ff, &d_fe).to_bytes());
 
@@ -700,4 +738,116 @@ fn patch_and_defaults_reject_duplicate_object_keys() {
             ErrorCode::DuplicateKey
         );
     }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_wide_object_unique_validation_scratch_is_budgeted() {
+    let mut src = String::from("{");
+    for i in 0..40 {
+        if i > 0 {
+            src.push(',');
+        }
+        src.push_str(&format!("\"key_{i:02}\":{i}"));
+    }
+    src.push('}');
+    // root + 40 values nodes (41*16) + 40 key refs (40*8) = 976.
+    let base = 41 * 16 + 40 * 8;
+    let scratch = 64 * 8; // (40*3/2).next_power_of_two() slots
+    let tight = DecodeLimits {
+        max_nodes: 41,
+        max_keys: 40,
+        max_alloc_bytes: base,
+    };
+    assert_eq!(
+        Doc::from_json_with_limits(&src, tight).unwrap_err().code(),
+        ErrorCode::LimitExceeded
+    );
+    let enough = DecodeLimits {
+        max_nodes: 41,
+        max_keys: 40,
+        max_alloc_bytes: base + scratch,
+    };
+    assert!(Doc::from_json_with_limits(&src, enough).is_ok());
+}
+
+#[cfg(feature = "msgpack")]
+#[test]
+fn msgpack_wide_object_unique_validation_scratch_is_budgeted() {
+    let mut buf = vec![0xde, 0x00, 0x28]; // map16 with 40 entries
+    for i in 0..40 {
+        let k = format!("key_{i:02}");
+        buf.push(0xa0 + k.len() as u8);
+        buf.extend_from_slice(k.as_bytes());
+        buf.push(0); // fixint 0
+    }
+    let base = 41 * 16 + 40 * 8;
+    let scratch = 64 * 8;
+    let tight = DecodeLimits {
+        max_nodes: 41,
+        max_keys: 40,
+        max_alloc_bytes: base,
+    };
+    assert_eq!(
+        Doc::from_msgpack_with_limits(&buf, tight)
+            .unwrap_err()
+            .code(),
+        ErrorCode::LimitExceeded
+    );
+    let enough = DecodeLimits {
+        max_nodes: 41,
+        max_keys: 40,
+        max_alloc_bytes: base + scratch,
+    };
+    assert!(Doc::from_msgpack_with_limits(&buf, enough).is_ok());
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_wide_object_unique_validation_scratch_is_budgeted() {
+    let mut src = String::new();
+    for i in 0..40 {
+        src.push_str(&format!("k{i} = {i}\n"));
+    }
+    // Key payload written into aux: keys k0..k9 (2 bytes) + k10..k39 (3 bytes).
+    let aux = 10 * 2 + 30 * 3;
+    let base = 41 * 16 + 40 * 8 + aux;
+    let scratch = 64 * 8;
+    let tight = DecodeLimits {
+        max_nodes: 41,
+        max_keys: 40,
+        max_alloc_bytes: base,
+    };
+    assert_eq!(
+        Doc::from_toml_with_limits(&src, tight).unwrap_err().code(),
+        ErrorCode::LimitExceeded
+    );
+    let enough = DecodeLimits {
+        max_nodes: 41,
+        max_keys: 40,
+        max_alloc_bytes: base + scratch,
+    };
+    assert!(Doc::from_toml_with_limits(&src, enough).is_ok());
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_array_child_spans_do_not_inherit_parent_array_span() {
+    let src = "arr = [{ a = 1 }, { a = 2 }]\nports = [8080, 9090]\n";
+    let (doc, map) = Doc::from_toml_with_source(src).unwrap();
+    let arr = map.span_by_path(&doc, "arr").unwrap();
+    assert_eq!(&src[arr.byte_range()], "[{ a = 1 }, { a = 2 }]");
+    let e0 = map.span_by_path(&doc, "arr[0]").unwrap();
+    let e1 = map.span_by_path(&doc, "arr[1]").unwrap();
+    assert_eq!(&src[e0.byte_range()], "{ a = 1 }");
+    assert_eq!(&src[e1.byte_range()], "{ a = 2 }");
+    let ports = map.span_by_path(&doc, "ports").unwrap();
+    assert_eq!(&src[ports.byte_range()], "[8080, 9090]");
+    let p0 = map.span_by_path(&doc, "ports[0]").unwrap();
+    let p1 = map.span_by_path(&doc, "ports[1]").unwrap();
+    assert_eq!(&src[p0.byte_range()], "8080");
+    assert_eq!(&src[p1.byte_range()], "9090");
+    assert!(!src[p0.byte_range()].contains("ports"));
+    let a0 = map.span_by_path(&doc, "arr[0].a").unwrap();
+    assert_eq!(&src[a0.byte_range()], "1");
 }

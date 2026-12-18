@@ -2,6 +2,41 @@
 
 All notable changes to `fh_data` are documented here.
 
+## 0.4.3 — 2026-12-18
+
+### Fixed
+
+- **TOML array child spans**: array elements no longer inherit the parent
+  array span (children receive `None` as `key_hint`); explicit inline tables
+  and arrays use their own span, and `key_hint` is only a fallback when a
+  node has no span (implicit dotted tables). Fixes `arr[0]` spans covering
+  the whole array and array child ranges including `ports =` prefixes.
+- **Schema JSON Schema injectivity**: `Schema::to_json_schema` applies the
+  uniform injective `~0`/`~xx` byte encoding to all byte-path outputs
+  (`Value::Text`, `TextBytes`, `Bytes`, property/required keys), so distinct
+  byte sequences such as `~80` vs `[0x80]` and `~ff` vs `[0xff]` never collide.
+  Docs/tests now describe the same convention.
+- **JSON scratch peak budget**: `reserve_scratch` now accounts for retained
+  scratch capacity plus the pending bytes copied into `aux`, and revalidates
+  budgets even when reusing existing capacity (`need <= cap`), preventing peak
+  allocations up to ~2× `max_alloc_bytes`.
+- **TOML pre-parse heuristic**: the pre-parse ceiling is now based on
+  effective source bytes (skipping whitespace/comments outside strings) and is
+  documented as a heuristic input-length mitigation (`max_alloc_bytes + 4096`),
+  not a hard parser-memory guarantee; comment-heavy documents are no longer
+  rejected. A finite `max_alloc_bytes` plus an external input cap is documented
+  for strict parser memory bounds.
+- **Format `validate_unique` scratch budget**: JSON/TOML/MessagePack parsers
+  pass remaining `max_alloc_bytes` into wide-object key-uniqueness validation
+  and reject before allocating a `KeySet` beyond budget; `DocMemory::to_decode_limits`
+  includes this worst-case scratch budget alongside wide-object and dictionary
+  scratch.
+- **Diff payload version**: `Diff::to_bytes` now emits `fh_data.diff.v2\0`
+  instead of reusing `v1` with an incompatible lossless value payload.
+- Documentation and schema/format regression tests updated for the uniform
+  schema escaping convention and new limits; `tests/review_regressions.rs`
+  extended to 18 tests.
+
 ## 0.4.2 — 2026-12-18
 
 ### Fixed
@@ -42,7 +77,8 @@ All notable changes to `fh_data` are documented here.
 - **Schema JSON Schema escaping**: valid UTF-8 `Value::Text`, property keys
   and required keys use ordinary JSON escaping (`~` unchanged); only raw byte
   values containing invalid UTF-8 use the documented lossless `~xx` extension
-  (with `~0` inside such non-UTF-8 byte strings).
+  (with `~0` inside such non-UTF-8 byte strings). *(Superseded in 0.4.3 by the
+  uniform injective `~0`/`~xx` encoding for all byte-path outputs.)*
 
 ### Tests
 

@@ -61,7 +61,7 @@ FastHIL 的 `fh_spec`/`fh_dev`/`fh_review`/`fh_fault` 等上层模块长期需�
   right_tag }` 双方来源；多输入按顺序两两合并，冲突按事件记录。
 - `diff` 为确定性语义 diff：对象按原始键字节排序且成员顺序无关，数组按下标；
   `DiffEntry { kind: Added|Removed|Changed, pointer, old, new }`；数组移除按降序
-  生成，保证顺序应用 patch 下标有效。`Diff::to_bytes` 输出 `fh_data.diff.v1\0`
+  生成，保证顺序应用 patch 下标有效。`Diff::to_bytes` 输出 `fh_data.diff.v2\0`（0.4.3 起升级版本前缀以区别旧 canonical 载荷）
   前缀的确定性字节串。
 - `PatchOp::{Add, Remove, Replace}` 均携带期望旧值校验；`Patch::apply/validate`
   在 `Value` 树上验证并重建 owned `Doc`；非法指针/缺失键/重复键/越界/类型不符/
@@ -88,6 +88,8 @@ FastHIL 的 `fh_spec`/`fh_dev`/`fh_review`/`fh_fault` 等上层模块长期需�
   `Diagnostic`（路径、错误码、期望/实际类型、带 `SourceMap` 的字节与行列位置）；
   默认值通过 `Schema::apply_defaults` 递归补齐缺失对象属性。
 - `JsonSchemaMapping` 扩展点/`Schema::to_json_schema` 输出基础 JSON Schema 文本；
+  非有限 `Dec` 以 `"NaN"`/`"inf"`/`"-inf"` 字符串表示，所有字节路径输出（Text/
+  TextBytes/Bytes、属性键、required 键）自 0.4.3 起统一使用单射 `~0`/`~xx` 编码；
   FH 领域语义仍留在 `fh_spec`。
 
 ### 2.7 格式解析与 serde 解耦（DATA-R07）

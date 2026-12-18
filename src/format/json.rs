@@ -1,4 +1,7 @@
-use super::{check_input_len, check_output_len, io_write_error, primary_len, validate_unique};
+use super::{
+    check_input_len, check_output_len, io_write_error, primary_len, validate_unique,
+    validate_unique_with_budget,
+};
 use crate::builder::DocBuilder;
 use crate::doc::{Doc, NodeView, Store};
 use crate::error::{Error, ErrorCode, Result};
@@ -280,8 +283,23 @@ fn parse_json_doc_impl<const TRACK: bool>(
     if p.pos != p.bytes.len() {
         return Err(Error::new(ErrorCode::InvalidSyntax, p.pos as u32));
     }
+    let max_scratch = if p.limited {
+        let base = p
+            .builder
+            .nodes
+            .len()
+            .saturating_mul(core::mem::size_of::<crate::node::Node>())
+            .saturating_add(p.builder.keys.len().saturating_mul(8))
+            .saturating_add(p.builder.aux.len());
+        p.limits.max_alloc_bytes.saturating_sub(base)
+    } else {
+        usize::MAX
+    };
+    // Release parser scratch before final key-uniqueness validation so its
+    // retained capacity is not held alongside the validation scratch.
+    p.scratch = String::new();
     let doc = p.builder.finish()?;
-    validate_unique(&doc)?;
+    validate_unique_with_budget(&doc, max_scratch)?;
     let map = p.map.map(SourceMapBuilder::finish);
     Ok((doc, map))
 }
@@ -344,9 +362,6 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
             .checked_add(additional)
             .ok_or_else(|| Error::new(ErrorCode::LimitExceeded, self.pos as u32))?;
         let cap = self.scratch.capacity();
-        if need <= cap {
-            return Ok(());
-        }
         let base = self
             .builder
             .nodes
@@ -354,11 +369,24 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
             .saturating_mul(core::mem::size_of::<crate::node::Node>())
             .saturating_add(self.builder.keys.len().saturating_mul(8))
             .saturating_add(self.builder.aux.len());
-        let allowed = self.limits.max_alloc_bytes.saturating_sub(base);
-        if need > allowed {
+        if need <= cap {
+            // Even when reusing retained capacity, account for both the
+            // retained scratch capacity and the pending bytes that will be
+            // copied into aux after parsing completes.
+            let peak = base.saturating_add(need).saturating_add(cap);
+            if peak > self.limits.max_alloc_bytes {
+                return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
+            }
+            return Ok(());
+        }
+        // After parsing, `need` bytes are copied to aux while the scratch
+        // capacity (>= need) is retained; bound that combined peak.
+        let fixed = base.saturating_add(need);
+        let allowed_cap = self.limits.max_alloc_bytes.saturating_sub(fixed);
+        if allowed_cap < need {
             return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
         }
-        let desired = need.max(cap.saturating_mul(2)).max(16).min(allowed);
+        let desired = need.max(cap.saturating_mul(2)).max(16).min(allowed_cap);
         let target = desired.max(need);
         self.scratch.reserve_exact(target - len);
         Ok(())
