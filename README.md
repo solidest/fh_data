@@ -105,7 +105,7 @@ back.write_msgpack(&mut mp_sink)?;
 # Ok::<(), fh_data::Error>(())
 ```
 
-资源限制：JSON / MessagePack / TOML 提供可选的 `from_*_with_limits(..., DecodeLimits)` 接口（`from_json_with_limits`、`from_json_slice_with_limits`、`from_json_owned_with_limits`、`from_msgpack_with_limits`、`from_msgpack_owned_with_limits`、`from_toml_with_limits`），超限返回 `LimitExceeded`；默认接口不受限且保持原有行为。JSON 转义 scratch 在追加前按 `max_alloc_bytes` 预算检查；TOML 在有限 `max_alloc_bytes` 时先执行有效内容（跳过字符串外空白/注释）字节上限 `max_alloc_bytes + 4096` 的启发式预检查（非解析器内存硬上限；解析非增量，严格解析器内存上限需额外实施外部输入长度上限），转换期继续执行节点/键/aux 精确限制，并将宽对象 `validate_unique` KeySet scratch 计入 `max_alloc_bytes`。
+资源限制：JSON / MessagePack / TOML 提供可选的 `from_*_with_limits(..., DecodeLimits)` 接口（`from_json_with_limits`、`from_json_slice_with_limits`、`from_json_owned_with_limits`、`from_msgpack_with_limits`、`from_msgpack_owned_with_limits`、`from_toml_with_limits`），超限返回 `LimitExceeded`；默认接口不受限且保持原有行为。JSON 转义 scratch 在追加前按 `max_alloc_bytes` 预算检查；TOML 在有限 `max_alloc_bytes` 时先执行源码总长度硬上限 `max_alloc_bytes * 8 + 262_144` 与有效内容启发式上限 `max_alloc_bytes + 4096`（跳过字符串外空白/注释，字符串按估算解码字节长度计）的预检查（非解析器内存硬上限；解析非增量，严格解析器内存上限需额外实施外部输入长度上限），转换期继续执行节点/键/aux 精确限制，并将宽对象 `validate_unique` KeySet scratch 计入 `max_alloc_bytes`。
 
 源位置映射（0.4.0）：`Doc::from_json_with_source` / `from_json_slice_with_source` / `from_json_owned_with_source`、`Doc::from_toml_with_source` / `from_toml_slice_with_source` / `from_toml_owned_with_source` 返回 `(Doc, SourceMap)`；普通接口不收集 span、无额外分配。二进制格式（FhBin/MessagePack）不提供文本行列，仅以字节偏移/节点路径定位。示例见 [docs/COOKBOOK.md](docs/COOKBOOK.md) 与 `examples/refactor.rs`。
 

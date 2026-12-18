@@ -73,7 +73,12 @@
 - 无公共 API 签名变更。
 - 行为修复：TOML 数组子项 span 不再继承父数组跨度（key_hint 仅作为缺失自身 span 时的回退）；Schema JSON Schema 所有字节路径统一 `~0`/`~xx` 单射编码；JSON scratch 预算计入待复制 aux 字节与保留容量；TOML 预检查改为跳过注释/空白的有效字节启发式上限并文档化非硬保证；JSON/TOML/MessagePack `validate_unique` KeySet scratch 纳入 `max_alloc_bytes`（`DocMemory::to_decode_limits` 同步计入）；`Diff::to_bytes` 前缀升级为 `fh_data.diff.v2\0`。
 
-## 8. 变更检查清单
+## 8. 0.4.4 评审修复补丁
+
+- 新增 `Schema::try_to_json_schema(&self) -> Result<String>`（`schema` feature）：对非 UTF-8 属性/required 键显式返回 `InvalidUtf8`；`to_json_schema` 保持 `String` 并在合法 UTF-8 文本/键上使用普通 JSON 转义，非 UTF-8 键进入 `x-fh-data-raw-*` 扩展字段。
+- 行为修复：Schema JSON 枚举对 Bytes/非法 TextBytes/非有限 Dec 使用类型标记对象，与文本/数值区分；TOML 预检查按估算解码字符串字节计有效内容并保留源码总长度硬上限；FhBin 嵌套宽对象 scratch 按 `capacity()` 精确记账；TOML Array-of-Tables span 联合所有子表范围；Schema 宽对象校验/apply_defaults 使用索引；JSON scratch 峰值计入待追加 Node/KeyRef；write_json 直接流式写入 out。
+
+## 9. 变更检查清单
 
 - [ ] `python3 scripts/api_snapshot.py --update` 更新 `api/fh_data.api`
 - [ ] `python3 scripts/api_snapshot.py` 通过

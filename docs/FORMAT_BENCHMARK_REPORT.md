@@ -3,14 +3,14 @@
 | 项 | 内容 |
 |---|---|
 | 报告日期 | 2026-12-18 |
-| 被测版本 | `fh_data` 0.4.3（默认 `formats`，不含 `serde`；TOML 解析器 `toml_edit` 0.22.27） |
+| 被测版本 | `fh_data` 0.4.4（默认 `formats`，不含 `serde`；TOML 解析器 `toml_edit` 0.22.27） |
 | 对照实现 | `serde_json 1.0.157`；`rmp-serde 1.3.1` / `rmpv 1.3.1` / `zerompk 0.8.0`（取最优）；`toml` 0.8.23 已移出库依赖 |
 | 机器 / 工具链 | Apple M5 Max / macOS (aarch64)；rustc 1.95.0 (59807616e 2026-04-14)；单线程；release `lto="thin"`、`codegen-units=1` |
 | 方法 | 固定语料；7 次测量取中位数；吞吐按序列化字节/耗时；全局分配器计单次调用分配次数/字节；与核心基准隔离 |
 | 数据来源 | `bench/results/formats_latest.json`（基线 `formats_baseline.json`；门禁 `check_regression.py`）；核心 `latest.json`；重构 `refactor_latest.json` |
 | 基准程序 | `benches/formats_bench.rs`（`cargo bench --bench formats_bench`） |
 
-> 0.4.3 修复 DocMut 深度、字典/JSON/TOML 资源限制、点号内联表 span、diff 无损字节、重复键校验与 schema 转义，不影响格式解析/生成语义；本表由 0.4.3 重新生成的 `formats_latest.json` 汇总（0.4.1 仅修复诊断/源位置/pointer/宽对象性能与 schema 输出）。0.4.0 起 `formats` 不传递启用 `serde`，`toml` 仅使用 `toml_edit` 的 `parse`/`unbounded` 特性。
+> 0.4.4 修复 DocMut 深度、字典/JSON/TOML 资源限制、点号内联表 span、diff 无损字节、重复键校验与 schema 转义，不影响格式解析/生成语义；本表由 0.4.4 重新生成的 `formats_latest.json` 汇总（0.4.1 仅修复诊断/源位置/pointer/宽对象性能与 schema 输出）。0.4.0 起 `formats` 不传递启用 `serde`，`toml` 仅使用 `toml_edit` 的 `parse`/`unbounded` 特性。
 
 ## 1. 固定语料
 
@@ -24,7 +24,7 @@
 
 每个语料由同一内存文档生成三种格式，解析结果与源文档做等值断言；FNV-1a 校验和记录于 `formats_latest.json`。
 
-## 2. fh_data 适配器结果（0.4.3）
+## 2. fh_data 适配器结果（0.4.4）
 
 ### JSON
 
@@ -90,7 +90,7 @@
 ## 4. 依赖裁剪与门禁
 
 - `formats` 依赖闭包 0.3.0 的 38 行 → 0.4.0 的 20 行（移出 `serde`/`serde_json`/`rmp-serde`/`toml`）；0.4.1 保持；`json`/`msgpack`/`schema` 零第三方依赖，`toml` 仅 `toml_edit` 解析特性。
-- 0.4.3 `cargo bench --bench formats_bench`、`refactor_bench`、`python3 bench/check_regression.py --skip-eidata` 全部通过（含宽对象 diff/merge 基准与 tracing ≤1% 门禁）。
+- 0.4.4 `cargo bench --bench formats_bench`、`refactor_bench`、`python3 bench/check_regression.py --skip-eidata` 全部通过（含宽对象 diff/merge 基准与 tracing ≤1% 门禁）。
 
 ## 5. 复现
 ```bash

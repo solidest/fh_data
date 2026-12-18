@@ -2,15 +2,15 @@
 //! `schema` feature). This module is domain-neutral and has no dependencies
 //! beyond the core library; FH-specific semantics live in `fh_spec`.
 
-use crate::diag_path::valid_utf8_char_len;
 use crate::diagnostic::{Diagnostic, PathStack};
 use crate::diff::{node_to_value, value_eq, value_to_doc};
 use crate::doc::{Doc, NodeView};
-use crate::error::{ErrorCode, Result};
+use crate::error::{Error, ErrorCode, Result};
 use crate::node::ValueTag;
 use crate::source::SourceMap;
 use crate::value::Value;
 use core::fmt::Write as _;
+use std::collections::HashMap;
 
 /// Schema descriptor kind.
 #[derive(Clone, Debug, PartialEq)]
@@ -187,13 +187,33 @@ fn apply_defaults_value(schema: &Schema, value: &mut Value) {
             },
             Value::Object(entries),
         ) => {
-            for (key, prop) in properties {
-                if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == key) {
-                    apply_defaults_value(prop, existing);
-                } else if let Some(default) = prop.default_value() {
-                    let mut value = default.clone();
-                    apply_defaults_value(prop, &mut value);
-                    entries.push((key.clone(), value));
+            if properties.len() > 32 {
+                // Wide schema: index existing entries once (owning cloned keys
+                // avoids borrowing entries while values are mutated).
+                let mut index: HashMap<Vec<u8>, usize> = HashMap::with_capacity(entries.len());
+                for (i, (k, _)) in entries.iter().enumerate() {
+                    index.entry(k.clone()).or_insert(i);
+                }
+                for (key, prop) in properties {
+                    if let Some(&idx) = index.get(key.as_slice()) {
+                        apply_defaults_value(prop, &mut entries[idx].1);
+                    } else if let Some(default) = prop.default_value() {
+                        let mut value = default.clone();
+                        apply_defaults_value(prop, &mut value);
+                        let idx = entries.len();
+                        entries.push((key.clone(), value));
+                        index.insert(key.clone(), idx);
+                    }
+                }
+            } else {
+                for (key, prop) in properties {
+                    if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == key) {
+                        apply_defaults_value(prop, existing);
+                    } else if let Some(default) = prop.default_value() {
+                        let mut value = default.clone();
+                        apply_defaults_value(prop, &mut value);
+                        entries.push((key.clone(), value));
+                    }
                 }
             }
         }
@@ -478,12 +498,38 @@ fn validate_node<'a>(
                     source_map,
                 );
             } else {
+                let prop_map: Option<HashMap<&[u8], &Schema>> = if properties.len() > 32 {
+                    let mut map = HashMap::with_capacity(properties.len());
+                    for (k, v) in properties {
+                        map.insert(k.as_slice(), v);
+                    }
+                    Some(map)
+                } else {
+                    None
+                };
+                let node_map: Option<HashMap<&[u8], ()>> =
+                    if node.len() > 32 && node.len().saturating_mul(required.len()) > 1024 {
+                        let mut map = HashMap::with_capacity(node.len());
+                        for (k, _) in node.entries() {
+                            map.insert(k, ());
+                        }
+                        Some(map)
+                    } else {
+                        None
+                    };
                 for key in required {
-                    if node.get_key(key).is_none() && path.push_key(key.as_slice()) {
-                        let expected = properties
-                            .iter()
-                            .find(|(k, _)| k == key)
-                            .and_then(|(_, s)| s.expected_tag());
+                    let exists = match &node_map {
+                        Some(map) => map.contains_key(key.as_slice()),
+                        None => node.get_key(key).is_some(),
+                    };
+                    if !exists && path.push_key(key.as_slice()) {
+                        let expected = match &prop_map {
+                            Some(map) => map.get(key.as_slice()).and_then(|s| s.expected_tag()),
+                            None => properties
+                                .iter()
+                                .find(|(k, _)| k == key)
+                                .and_then(|(_, s)| s.expected_tag()),
+                        };
                         push_diag(
                             errors,
                             ErrorCode::KeyNotFound,
@@ -497,8 +543,15 @@ fn validate_node<'a>(
                     }
                 }
                 for (key, child) in node.entries() {
-                    match properties.iter().find(|(k, _)| k.as_slice() == key) {
-                        Some((_, prop)) if path.push_key(key) => {
+                    let prop = match &prop_map {
+                        Some(map) => map.get(key).copied(),
+                        None => properties
+                            .iter()
+                            .find(|(k, _)| k.as_slice() == key)
+                            .map(|(_, prop)| prop),
+                    };
+                    match prop {
+                        Some(prop) if path.push_key(key) => {
                             validate_node(prop, child, Some(key), path, source_map, errors);
                             path.pop();
                         }
@@ -541,17 +594,26 @@ pub trait JsonSchemaMapping {
 impl JsonSchemaMapping for Schema {
     fn to_json_schema(&self) -> String {
         let mut out = String::new();
-        write_json_schema(self, &mut out);
+        let _ = write_json_schema(self, &mut out, false);
         out
     }
 }
 
 impl Schema {
+    /// Returns the JSON Schema mapping. Valid UTF-8 text and keys use ordinary
+    /// JSON escaping; non-UTF-8 object keys are emitted via deterministic
+    /// `x-fh-data-raw-*` extension fields. Use [`try_to_json_schema`](Self::try_to_json_schema)
+    /// to reject non-UTF-8 keys explicitly with `InvalidUtf8`.
     pub fn to_json_schema(&self) -> String {
-        self.to_json_schema_impl()
-    }
-    fn to_json_schema_impl(&self) -> String {
         JsonSchemaMapping::to_json_schema(self)
+    }
+
+    /// Fallible JSON Schema mapping: rejects non-UTF-8 property/required keys
+    /// with `InvalidUtf8` instead of using extension fields.
+    pub fn try_to_json_schema(&self) -> Result<String> {
+        let mut out = String::new();
+        write_json_schema(self, &mut out, true)?;
+        Ok(out)
     }
 }
 
@@ -575,39 +637,19 @@ fn json_escape(s: &str, out: &mut String) {
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-/// Encodes arbitrary bytes as a deterministic, injective UTF-8 string for
-/// JSON output: valid UTF-8 scalar values are preserved, every literal `~`
-/// becomes `~0`, and each invalid UTF-8 byte becomes lowercase `~xx`.
-/// Because `~` is escaped, `~xx` sequences are unambiguous.
-fn encode_bytes_lossless(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'~' {
-            out.push_str("~0");
-            i += 1;
-        } else if let Some(n) = valid_utf8_char_len(bytes, i) {
-            if let Ok(s) = core::str::from_utf8(&bytes[i..i + n]) {
-                out.push_str(s);
-            }
-            i += n;
-        } else {
-            out.push('~');
-            out.push(char::from(HEX[(b >> 4) as usize]));
-            out.push(char::from(HEX[(b & 0x0f) as usize]));
-            i += 1;
-        }
+fn write_hex(bytes: &[u8], out: &mut String) {
+    for &b in bytes {
+        out.push(char::from(HEX[(b >> 4) as usize]));
+        out.push(char::from(HEX[(b & 0x0f) as usize]));
     }
-    out
 }
 
-/// Writes raw bytes (text or byte strings) as a JSON string using the
-/// injective `~0`/`~xx` encoding above. All schema text and keys use this
-/// path so distinct byte sequences never collide.
-fn write_json_bytes(bytes: &[u8], out: &mut String) {
-    let encoded = encode_bytes_lossless(bytes);
-    json_escape(&encoded, out);
+fn write_typed_bytes(kind: &str, bytes: &[u8], out: &mut String) {
+    out.push_str("{\"$fh_data\":\"");
+    out.push_str(kind);
+    out.push_str("\",\"hex\":\"");
+    write_hex(bytes, out);
+    out.push_str("\"}");
 }
 
 fn dec_literal(v: f64) -> Option<&'static str> {
@@ -622,7 +664,7 @@ fn dec_literal(v: f64) -> Option<&'static str> {
     }
 }
 
-fn write_dec_number_or_label(v: f64, out: &mut String) {
+fn write_dec_bound(v: f64, out: &mut String) {
     if let Some(label) = dec_literal(v) {
         json_escape(label, out);
     } else {
@@ -637,9 +679,21 @@ fn write_json_value(v: &Value, out: &mut String) {
         Value::Int(i) => {
             let _ = write!(out, "{i}");
         }
-        Value::Dec(f) => write_dec_number_or_label(*f, out),
-        Value::Text(s) => write_json_bytes(s.as_bytes(), out),
-        Value::TextBytes(b) | Value::Bytes(b) => write_json_bytes(b, out),
+        Value::Dec(f) => {
+            if let Some(label) = dec_literal(*f) {
+                out.push_str("{\"$fh_data\":\"dec\",\"value\":\"");
+                out.push_str(label);
+                out.push_str("\"}");
+            } else {
+                let _ = write!(out, "{f}");
+            }
+        }
+        Value::Text(s) => json_escape(s, out),
+        Value::TextBytes(b) => match core::str::from_utf8(b) {
+            Ok(s) => json_escape(s, out),
+            Err(_) => write_typed_bytes("text_bytes", b, out),
+        },
+        Value::Bytes(b) => write_typed_bytes("bytes", b, out),
         Value::Array(items) => {
             out.push('[');
             for (j, item) in items.iter().enumerate() {
@@ -651,21 +705,38 @@ fn write_json_value(v: &Value, out: &mut String) {
             out.push(']');
         }
         Value::Object(entries) => {
-            out.push('{');
-            for (j, (k, val)) in entries.iter().enumerate() {
-                if j > 0 {
-                    out.push(',');
+            if entries.iter().all(|(k, _)| core::str::from_utf8(k).is_ok()) {
+                out.push('{');
+                for (j, (k, val)) in entries.iter().enumerate() {
+                    if j > 0 {
+                        out.push(',');
+                    }
+                    if let Ok(ks) = core::str::from_utf8(k) {
+                        json_escape(ks, out);
+                    }
+                    out.push(':');
+                    write_json_value(val, out);
                 }
-                write_json_bytes(k, out);
-                out.push(':');
-                write_json_value(val, out);
+                out.push('}');
+            } else {
+                out.push_str("{\"$fh_data\":\"object\",\"entries\":[");
+                for (j, (k, val)) in entries.iter().enumerate() {
+                    if j > 0 {
+                        out.push(',');
+                    }
+                    out.push_str("[\"");
+                    write_hex(k, out);
+                    out.push_str("\",");
+                    write_json_value(val, out);
+                    out.push(']');
+                }
+                out.push_str("]}");
             }
-            out.push('}');
         }
     }
 }
 
-fn write_json_schema(schema: &Schema, out: &mut String) {
+fn write_json_schema(schema: &Schema, out: &mut String, strict_keys: bool) -> Result<()> {
     match &schema.kind {
         SchemaKind::Any => out.push_str("{}"),
         SchemaKind::Null => out.push_str("{\"type\":\"null\"}"),
@@ -684,11 +755,11 @@ fn write_json_schema(schema: &Schema, out: &mut String) {
             out.push_str("{\"type\":\"number\"");
             if let Some(m) = min {
                 out.push_str(",\"minimum\":");
-                write_dec_number_or_label(*m, out);
+                write_dec_bound(*m, out);
             }
             if let Some(m) = max {
                 out.push_str(",\"maximum\":");
-                write_dec_number_or_label(*m, out);
+                write_dec_bound(*m, out);
             }
             out.push('}');
         }
@@ -730,7 +801,7 @@ fn write_json_schema(schema: &Schema, out: &mut String) {
             out.push_str("{\"type\":\"array\"");
             if let Some(items) = items {
                 out.push_str(",\"items\":");
-                write_json_schema(items, out);
+                write_json_schema(items, out, strict_keys)?;
             }
             if let Some(m) = min_items {
                 let _ = write!(out, ",\"minItems\":{m}");
@@ -745,23 +816,79 @@ fn write_json_schema(schema: &Schema, out: &mut String) {
             required,
             allow_additional,
         } => {
+            if strict_keys
+                && (properties
+                    .iter()
+                    .any(|(k, _)| core::str::from_utf8(k).is_err())
+                    || required.iter().any(|k| core::str::from_utf8(k).is_err()))
+            {
+                return Err(Error::simple(ErrorCode::InvalidUtf8));
+            }
             out.push_str("{\"type\":\"object\",\"properties\":{");
-            for (i, (key, prop)) in properties.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
+            let mut first = true;
+            let mut has_raw_prop = false;
+            for (key, prop) in properties {
+                match core::str::from_utf8(key) {
+                    Ok(k) => {
+                        if !first {
+                            out.push(',');
+                        }
+                        first = false;
+                        json_escape(k, out);
+                        out.push(':');
+                        write_json_schema(prop, out, strict_keys)?;
+                    }
+                    Err(_) => has_raw_prop = true,
                 }
-                write_json_bytes(key, out);
-                out.push(':');
-                write_json_schema(prop, out);
             }
             out.push('}');
-            if !required.is_empty() {
-                out.push_str(",\"required\":[");
-                for (i, key) in required.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
+            if !strict_keys && has_raw_prop {
+                out.push_str(",\"x-fh-data-raw-properties\":[");
+                let mut first_raw = true;
+                for (key, prop) in properties {
+                    if core::str::from_utf8(key).is_err() {
+                        if !first_raw {
+                            out.push(',');
+                        }
+                        first_raw = false;
+                        out.push_str("{\"key_hex\":\"");
+                        write_hex(key, out);
+                        out.push_str("\",\"schema\":");
+                        write_json_schema(prop, out, strict_keys)?;
+                        out.push('}');
                     }
-                    write_json_bytes(key, out);
+                }
+                out.push(']');
+            }
+            let has_valid_req = required.iter().any(|k| core::str::from_utf8(k).is_ok());
+            if has_valid_req {
+                out.push_str(",\"required\":[");
+                let mut first_req = true;
+                for key in required {
+                    if let Ok(k) = core::str::from_utf8(key) {
+                        if !first_req {
+                            out.push(',');
+                        }
+                        first_req = false;
+                        json_escape(k, out);
+                    }
+                }
+                out.push(']');
+            }
+            let has_raw_req = required.iter().any(|k| core::str::from_utf8(k).is_err());
+            if !strict_keys && has_raw_req {
+                out.push_str(",\"x-fh-data-raw-required\":[");
+                let mut first_raw = true;
+                for key in required {
+                    if core::str::from_utf8(key).is_err() {
+                        if !first_raw {
+                            out.push(',');
+                        }
+                        first_raw = false;
+                        out.push('"');
+                        write_hex(key, out);
+                        out.push('"');
+                    }
                 }
                 out.push(']');
             }
@@ -771,4 +898,5 @@ fn write_json_schema(schema: &Schema, out: &mut String) {
             out.push('}');
         }
     }
+    Ok(())
 }

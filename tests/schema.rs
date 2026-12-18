@@ -442,34 +442,47 @@ fn json_schema_output_is_valid_json_for_special_values_and_raw_keys() {
     assert_eq!(text, schema.to_json_schema());
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
     let props = parsed.get("properties").unwrap().as_object().unwrap();
-    // ~ is escaped injectively for keys; raw 0xff is ~ff; non-UTF8 is not lossy.
-    // All byte-path outputs escape literal `~` as `~0`, so `~ff` is
-    // unambiguous and distinct from raw byte 0xff encoded as `~ff`.
-    let raw_prop = props.get("~ff").expect("raw key 0xff -> ~ff");
-    assert_eq!(raw_prop["minimum"], serde_json::json!("NaN"));
-    assert_eq!(raw_prop["maximum"], serde_json::json!("inf"));
-    let enum_prop = props.get("~0key").expect("key ~key -> ~0key");
-    let values = enum_prop["enum"].as_array().unwrap();
+    // Valid UTF-8 keys keep ordinary JSON escaping (`~` untouched).
+    let valid_prop = props.get("~key").expect("valid key ~key unchanged");
+    let values = valid_prop["enum"].as_array().unwrap();
     assert_eq!(
         values,
         &vec![
-            serde_json::json!("NaN"),
-            serde_json::json!("-inf"),
-            serde_json::json!("inf"),
-            serde_json::json!("~0x"),
-            serde_json::json!("~ff"),
-            serde_json::json!("~fe"),
+            serde_json::json!({"$fh_data": "dec", "value": "NaN"}),
+            serde_json::json!({"$fh_data": "dec", "value": "-inf"}),
+            serde_json::json!({"$fh_data": "dec", "value": "inf"}),
+            serde_json::json!("~x"),
+            serde_json::json!({"$fh_data": "bytes", "hex": "ff"}),
+            serde_json::json!({"$fh_data": "text_bytes", "hex": "fe"}),
         ]
     );
     assert!(values.iter().all(|v| !v.is_null()));
+    // Non-UTF-8 property key goes to the raw-key extension field, not the
+    // standard properties map, and raw required keys use their own extension.
+    assert!(!props.contains_key("~ff"));
+    assert!(!props.contains_key("\u{FFFD}"));
+    let raw_props = parsed["x-fh-data-raw-properties"].as_array().unwrap();
+    assert_eq!(raw_props.len(), 1);
+    assert_eq!(raw_props[0]["key_hex"], "ff");
+    assert_eq!(raw_props[0]["schema"]["minimum"], "NaN");
+    assert_eq!(raw_props[0]["schema"]["maximum"], "inf");
+    assert_eq!(parsed["x-fh-data-raw-required"], serde_json::json!(["ff"]));
+    assert!(parsed.get("required").is_none());
+
+    // Fallible mapping explicitly rejects non-UTF-8 keys.
     assert_eq!(
-        parsed["required"],
-        serde_json::json!(["~ff"]),
-        "required keys use the same injective encoding"
+        schema.try_to_json_schema().unwrap_err().code(),
+        ErrorCode::InvalidUtf8
+    );
+    let valid_schema = config_schema();
+    assert_eq!(
+        valid_schema.try_to_json_schema().unwrap(),
+        valid_schema.to_json_schema()
     );
 
-    // Collision regressions: literal "~80" text vs raw byte 0x80, and
-    // literal key "~ff" vs raw key [0xff].
+    // Collision regressions: valid `~ff` key stays unchanged while raw key
+    // [0xff] is carried in the extension; Bytes and Text of the same string
+    // differ; non-finite Dec/Text("NaN") differ.
     let collision = Schema::object(
         vec![
             (b"~ff".to_vec(), Schema::null()),
@@ -481,39 +494,114 @@ fn json_schema_output_is_valid_json_for_special_values_and_raw_keys() {
     let parsed_collision: serde_json::Value =
         serde_json::from_str(&collision.to_json_schema()).unwrap();
     let cprops = parsed_collision["properties"].as_object().unwrap();
-    assert!(cprops.contains_key("~0ff"));
     assert!(cprops.contains_key("~ff"));
-    assert_eq!(cprops.len(), 2);
+    assert_eq!(cprops.len(), 1);
+    let raw_c = parsed_collision["x-fh-data-raw-properties"]
+        .as_array()
+        .unwrap();
+    assert_eq!(raw_c.len(), 1);
+    assert_eq!(raw_c[0]["key_hex"], "ff");
+    assert_eq!(
+        collision.try_to_json_schema().unwrap_err().code(),
+        ErrorCode::InvalidUtf8
+    );
+
     let byte_collision = Schema::enum_values(vec![
         Value::Text("~80".into()),
         Value::Bytes(b"~80".to_vec()),
         Value::Bytes(vec![0x80]),
         Value::Text("~ff".into()),
         Value::TextBytes(vec![0xff]),
+        Value::Dec(f64::NAN),
+        Value::Text("NaN".into()),
+        Value::Bytes(b"x".to_vec()),
+        Value::Text("x".into()),
+        Value::TextBytes(b"x".to_vec()),
     ]);
     let parsed_bytes: serde_json::Value =
         serde_json::from_str(&byte_collision.to_json_schema()).unwrap();
     let vals = parsed_bytes["enum"].as_array().unwrap();
-    assert_eq!(vals.len(), 5);
-    assert_eq!(vals[0], serde_json::json!("~080"));
-    assert_eq!(vals[1], serde_json::json!("~080"));
-    assert_eq!(vals[2], serde_json::json!("~80"));
-    assert_ne!(vals[0], vals[2]);
-    assert_eq!(vals[3], serde_json::json!("~0ff"));
-    assert_eq!(vals[4], serde_json::json!("~ff"));
-    assert_ne!(vals[3], vals[4]);
+    assert_eq!(vals.len(), 10);
+    assert_eq!(vals[0], serde_json::json!("~80"));
+    assert_eq!(
+        vals[1],
+        serde_json::json!({"$fh_data": "bytes", "hex": "7e3830"})
+    );
+    assert_eq!(
+        vals[2],
+        serde_json::json!({"$fh_data": "bytes", "hex": "80"})
+    );
+    assert_eq!(vals[3], serde_json::json!("~ff"));
+    assert_eq!(
+        vals[4],
+        serde_json::json!({"$fh_data": "text_bytes", "hex": "ff"})
+    );
+    assert_eq!(
+        vals[5],
+        serde_json::json!({"$fh_data": "dec", "value": "NaN"})
+    );
+    assert_eq!(vals[6], serde_json::json!("NaN"));
+    assert_ne!(vals[5], vals[6]);
+    assert_eq!(
+        vals[7],
+        serde_json::json!({"$fh_data": "bytes", "hex": "78"})
+    );
+    assert_eq!(vals[8], serde_json::json!("x"));
+    assert_eq!(vals[9], serde_json::json!("x"));
+    assert_ne!(vals[7], vals[8]);
 
-    // Valid UTF-8 byte strings share the same injective `~0` encoding.
+    // Valid UTF-8 text/byte text keeps normal JSON text; Bytes stays typed.
     let valid_bytes = Schema::enum_values(vec![
         Value::TextBytes(b"a~b".to_vec()),
         Value::Bytes(b"~raw".to_vec()),
     ]);
     let parsed_valid: serde_json::Value =
         serde_json::from_str(&valid_bytes.to_json_schema()).unwrap();
-    assert_eq!(parsed_valid["enum"], serde_json::json!(["a~0b", "~0raw"]));
+    assert_eq!(
+        parsed_valid["enum"],
+        serde_json::json!([
+            "a~b",
+            {"$fh_data": "bytes", "hex": "7e726177"}
+        ])
+    );
 
     // Ordinary text and schema structure remain standard JSON Schema.
     let simple = config_schema();
     let parsed_simple: serde_json::Value = serde_json::from_str(&simple.to_json_schema()).unwrap();
     assert_eq!(parsed_simple["type"], "object");
+    let parsed_text: serde_json::Value = serde_json::from_str(
+        &Schema::enum_values(vec![Value::Text("a~b".into())]).to_json_schema(),
+    )
+    .unwrap();
+    assert_eq!(parsed_text["enum"], serde_json::json!(["a~b"]));
+}
+
+#[test]
+fn wide_schema_validation_and_defaults_use_indexes() {
+    let n = if cfg!(miri) { 64 } else { 2000 };
+    let mut props = Vec::with_capacity(n);
+    let mut entries = Vec::with_capacity(n);
+    for i in 0..n {
+        let key = format!("k{i:04}").into_bytes();
+        props.push((key.clone(), Schema::int(None, None)));
+        entries.push((key, Value::Int(i as i64)));
+    }
+    props.push((
+        b"extra".to_vec(),
+        Schema::int(None, None).with_default(Value::Int(7)),
+    ));
+    let schema = Schema::object(props, vec![b"k0000".to_vec()], false);
+    let mut b = DocBuilder::new();
+    b.begin_object().unwrap();
+    for (key, _) in &entries {
+        b.key(key).unwrap();
+        b.int(1).unwrap();
+    }
+    b.end_object().unwrap();
+    let doc = b.finish().unwrap();
+    let errors = validate_schema(&doc, &schema, None);
+    assert!(errors.is_empty(), "{:?}", errors.first());
+    let filled = schema.apply_defaults(&doc).unwrap();
+    assert_eq!(filled.get_path("extra").unwrap().as_i64(), Some(7));
+    assert_eq!(filled.root().len(), n + 1);
 }

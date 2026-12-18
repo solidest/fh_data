@@ -200,6 +200,19 @@ MSRV 1.85 检查与 Miri/fuzz smoke 见发布前执行记录；`fuzz_smoke` 与�
 6. `Diff::to_bytes` 前缀升级为 `fh_data.diff.v2\0`，明确与旧 canonical 载荷不兼容；设计/ADR/错误码文档同步。
 7. Schema 转义文档、ADR 与测试断言统一更新为单射 `~0`/`~xx` 约定。
 
+## 9. 0.4.4 第四轮评审问题修复
+
+1. Schema JSON 对合法 UTF-8 文本/键保持普通 JSON 转义（`~` 不改写）；`Value::Bytes`/非法 `TextBytes`/非有限 `Dec` 使用 `$fh_data` 类型标记对象，非 UTF-8 属性键进入 `x-fh-data-raw-*` 扩展并由 `try_to_json_schema` 显式拒绝（`InvalidUtf8`）。
+2. TOML 有效内容启发式按估算解码字符串字节计数（`\uXXXX` 等转义按解码长度），转义密集合法文档不再误拒。
+3. TOML 保留独立源码总长度硬上限 `max_alloc_bytes * 8 + 262_144`，防止注释/空白填充绕过解析期缓解。
+4. FhBin 嵌套宽对象校验 `slots` 使用 `reserve_exact` 并按 `capacity()*8` 预算检查，避免 Vec 摊销扩容超预算。
+5. TOML Array-of-Tables span 始终联合 `toml_item_range` 所有元素/子表范围，覆盖 `[fruits.physical]` 等追加子表。
+6. Schema JSON 枚举区分 Bytes/非法 TextBytes/非有限 Dec 与 Text/数值类型，语义与 `value_eq` 一致。
+7. Schema 宽对象校验与 `apply_defaults` 使用 `HashMap` 索引（>32 成员/属性），消除 O(m²)。
+8. `write_json_bytes`/`write_json_schema` 改为直接流式写入输出，避免每个字符串的临时 String 分配。
+9. JSON `reserve_scratch` 峰值计入待追加 Node(16B)/KeyRef(8B) 并将 capacity 上限设为剩余预算一半；100 字节转义根字符串在 215 预算下提前拒绝、216 下通过。
+10. 文档与测试同步；`tests/review_regressions.rs` 增至 19 项、`tests/schema.rs` 10 项。
+
 *报告结束。*
 
 ## 6. 0.4.1 评审问题修复记录

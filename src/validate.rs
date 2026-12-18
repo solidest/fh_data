@@ -489,8 +489,14 @@ pub(crate) fn validate_decoded_root_key_refs_unique(
         return Ok(());
     }
     let cap = m.saturating_add(m / 2).max(8);
-    if cap.saturating_mul(8) > max_scratch_bytes {
-        return Err(Error::simple(ErrorCode::LimitExceeded));
+    if slots.capacity() < cap {
+        if cap.saturating_mul(8) > max_scratch_bytes {
+            return Err(Error::simple(ErrorCode::LimitExceeded));
+        }
+        slots.reserve_exact(cap);
+        if slots.capacity().saturating_mul(8) > max_scratch_bytes {
+            return Err(Error::simple(ErrorCode::LimitExceeded));
+        }
     }
     slots.resize(cap, 0u64);
     let table = &mut slots[..cap];
@@ -590,13 +596,24 @@ fn validate_decoded_wide_object_at(
     let m_usize = m as usize;
     let cap = m_usize.saturating_add(m_usize / 2).max(8);
     if slots.len() < cap {
-        if cap.saturating_mul(8) > max_scratch_bytes {
-            return Err(Error::simple(ErrorCode::LimitExceeded));
+        if slots.capacity() < cap {
+            if cap.saturating_mul(8) > max_scratch_bytes {
+                return Err(Error::simple(ErrorCode::LimitExceeded));
+            }
+            // Exact reserve prevents Vec amortized growth (e.g. 60 -> 98
+            // slots) from exceeding the checked scratch budget.
+            slots.reserve_exact(cap - slots.len());
+            if slots.capacity().saturating_mul(8) > max_scratch_bytes {
+                return Err(Error::simple(ErrorCode::LimitExceeded));
+            }
         }
         let old_len = slots.len();
         slots.resize(cap, 0u64);
         slots[..old_len].fill(0);
     } else {
+        if slots.capacity().saturating_mul(8) > max_scratch_bytes {
+            return Err(Error::simple(ErrorCode::LimitExceeded));
+        }
         slots[..cap].fill(0);
     }
     let table = &mut slots[..cap];

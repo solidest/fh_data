@@ -552,6 +552,36 @@ fn json_scratch_is_bounded_during_escaped_string_and_key_parsing() {
     };
     let decoded = Doc::from_json_with_limits(&mid_src, roomy).unwrap();
     assert_eq!(decoded.root().as_str().unwrap().len(), mid_len);
+
+    // Pending Node/KeyRef metadata is included in the reserve peak:
+    // a 100-byte escaped scalar root needs 16 (node) + 100 (aux) + 100
+    // (retained scratch capacity) = 216 bytes.
+    let small = format!("\"{}\"", "\\n".repeat(100));
+    let tight_scalar = DecodeLimits {
+        max_nodes: 1,
+        max_keys: 0,
+        max_alloc_bytes: 215,
+    };
+    assert_eq!(
+        Doc::from_json_with_limits(&small, tight_scalar)
+            .unwrap_err()
+            .code(),
+        ErrorCode::LimitExceeded
+    );
+    let exact_scalar = DecodeLimits {
+        max_nodes: 1,
+        max_keys: 0,
+        max_alloc_bytes: 216,
+    };
+    assert_eq!(
+        Doc::from_json_with_limits(&small, exact_scalar)
+            .unwrap()
+            .root()
+            .as_str()
+            .unwrap()
+            .len(),
+        100
+    );
 }
 
 #[cfg(feature = "toml")]
@@ -569,7 +599,7 @@ fn toml_limits_reject_oversized_input_before_parsing() {
         ErrorCode::LimitExceeded
     );
     // Comments/whitespace do not count toward the effective-byte heuristic:
-    // a small document with a large comment is accepted.
+    // a small document with a moderately large comment is accepted.
     let commented = format!("a = 1\n{}", "#".repeat(7000));
     let small_limits = DecodeLimits {
         max_nodes: 10,
@@ -578,6 +608,30 @@ fn toml_limits_reject_oversized_input_before_parsing() {
     };
     let doc = Doc::from_toml_with_limits(&commented, small_limits).unwrap();
     assert_eq!(doc.get_path("a").unwrap().as_i64(), Some(1));
+
+    // An independent total-length hard cap still rejects huge comment padding.
+    let huge_comment = format!("a = 1\n{}", "#".repeat(600_000));
+    assert_eq!(
+        Doc::from_toml_with_limits(&huge_comment, small_limits)
+            .unwrap_err()
+            .code(),
+        ErrorCode::LimitExceeded
+    );
+
+    // Strings count by estimated decoded bytes, not escaped source length:
+    // 1000 `\u0041` escapes decode to 1000 bytes and fit the logical budget.
+    let escaped = format!("a = \"{}\"\n", "\\u0041".repeat(1000));
+    assert_eq!(escaped.len(), 6007);
+    let logical = Doc::from_toml_with_limits(
+        &escaped,
+        DecodeLimits {
+            max_nodes: 2,
+            max_keys: 1,
+            max_alloc_bytes: 1041,
+        },
+    )
+    .unwrap();
+    assert_eq!(logical.get_path("a").unwrap().as_str().unwrap().len(), 1000);
 
     // Syntax errors on small inputs still take priority over limit checks.
     assert_eq!(
@@ -850,4 +904,18 @@ fn toml_array_child_spans_do_not_inherit_parent_array_span() {
     assert!(!src[p0.byte_range()].contains("ports"));
     let a0 = map.span_by_path(&doc, "arr[0].a").unwrap();
     assert_eq!(&src[a0.byte_range()], "1");
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_array_of_tables_span_covers_appended_subtables() {
+    let src = "[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits]]\nname = \"banana\"\n";
+    let (doc, map) = Doc::from_toml_with_source(src).unwrap();
+    let aot = map.span_by_path(&doc, "fruits").unwrap();
+    let slice = &src[aot.byte_range()];
+    assert!(slice.contains("[fruits.physical]"), "span slice: {slice:?}");
+    assert!(slice.contains("banana"), "span slice: {slice:?}");
+    assert_eq!(aot.byte_end as usize, src.trim_end().len());
+    let color = map.span_by_path(&doc, "fruits[0].physical.color").unwrap();
+    assert_eq!(&src[color.byte_range()], "\"red\"");
 }

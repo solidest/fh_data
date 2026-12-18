@@ -27,15 +27,21 @@ impl Doc<'static> {
 
     /// Parses TOML text with explicit node/key/allocation limits.
     ///
-    /// Limits are enforced during DOM conversion. As a cheap parser-side
-    /// mitigation for finite `max_alloc_bytes`, a heuristic pre-parse ceiling
-    /// `max_alloc_bytes + 4096` is applied to effective source bytes
-    /// (excluding whitespace and comments outside strings). This is an input
-    /// length heuristic, not a hard parser-memory guarantee: `toml_edit` is
-    /// not incremental and may allocate a multiple of the effective input
-    /// size before conversion. Callers needing strict parser memory bounds
-    /// should also enforce an external input-length cap; `usize::MAX` disables
-    /// the heuristic.
+    /// Limits are enforced during DOM conversion. For finite
+    /// `max_alloc_bytes`, two independent parser-side pre-checks are applied
+    /// before `toml_edit::ImDocument::parse`:
+    ///
+    /// - total source length hard cap: `max_alloc_bytes * 8 + 262_144` bytes;
+    /// - effective content heuristic: `max_alloc_bytes + 4096` bytes, where
+    ///   strings are counted by estimated decoded byte length (escape sequences
+    ///   are not counted at source length) and whitespace/comments outside
+    ///   strings are skipped.
+    ///
+    /// These are input-length mitigations, not a hard parser-memory guarantee:
+    /// `toml_edit` is not incremental and dense syntax may allocate a multiple
+    /// of the effective input size before conversion. Callers needing strict
+    /// parser memory bounds should also enforce an external input-length cap;
+    /// `usize::MAX` `max_alloc_bytes` disables both pre-checks.
     ///
     /// ```
     /// use fh_data::{DecodeLimits, Doc, ErrorCode};
@@ -85,6 +91,90 @@ impl Doc<'static> {
 /// Nesting depth above which TOML parsing runs on a dedicated large stack.
 const DEEP_PARSE_THRESHOLD: usize = 16;
 
+/// Advances past a TOML string literal and returns an estimate of its decoded
+/// UTF-8 byte length (escape sequences are decoded to their value size instead
+/// of their source length). Malformed escapes are counted conservatively; the
+/// real parser reports the syntax error afterwards.
+fn toml_string_decoded_bytes(b: &[u8], i: &mut usize) -> usize {
+    let q = b[*i];
+    let triple = b.get(*i + 1) == Some(&q) && b.get(*i + 2) == Some(&q);
+    let mut idx = *i + if triple { 3 } else { 1 };
+    let mut count = 0usize;
+    if triple && b.get(idx) == Some(&b'\n') {
+        idx += 1; // TOML trims the first newline immediately after opening triple quote
+    }
+    while idx < b.len() {
+        let c = b[idx];
+        if triple {
+            if c == q && b.get(idx + 1) == Some(&q) && b.get(idx + 2) == Some(&q) {
+                idx += 3;
+                *i = idx;
+                return count;
+            }
+        } else if c == q {
+            idx += 1;
+            *i = idx;
+            return count;
+        } else if c == b'\n' {
+            *i = idx;
+            return count;
+        }
+        if c == b'\\' && q == b'"' {
+            idx += 1;
+            let Some(&e) = b.get(idx) else {
+                *i = idx;
+                return count;
+            };
+            match e {
+                b'u' | b'U' => {
+                    let digits = if e == b'u' { 4 } else { 8 };
+                    idx += 1;
+                    if idx + digits <= b.len() {
+                        if let Ok(hex) = core::str::from_utf8(&b[idx..idx + digits]) {
+                            if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                                count = count.saturating_add(
+                                    char::from_u32(cp).map(|ch| ch.len_utf8()).unwrap_or(1),
+                                );
+                            } else {
+                                count = count.saturating_add(1);
+                            }
+                        } else {
+                            count = count.saturating_add(1);
+                        }
+                        idx += digits;
+                    } else {
+                        idx = b.len();
+                    }
+                }
+                b'\n' => {
+                    idx += 1;
+                    while idx < b.len() && matches!(b[idx], b' ' | b'\t' | b'\n' | b'\r') {
+                        idx += 1;
+                    }
+                }
+                b'\r' if b.get(idx + 1) == Some(&b'\n') => {
+                    idx += 2;
+                    while idx < b.len() && matches!(b[idx], b' ' | b'\t' | b'\n' | b'\r') {
+                        idx += 1;
+                    }
+                }
+                _ => {
+                    idx += 1;
+                    count = count.saturating_add(1);
+                }
+            }
+            continue;
+        }
+        if c == b'\r' && b.get(idx + 1) == Some(&b'\n') {
+            idx += 1; // normalized CRLF counts as one decoded byte
+        }
+        count = count.saturating_add(1);
+        idx += 1;
+    }
+    *i = idx;
+    count
+}
+
 fn toml_effective_bytes(src: &str) -> usize {
     let b = src.as_bytes();
     let mut i = 0usize;
@@ -98,9 +188,7 @@ fn toml_effective_bytes(src: &str) -> usize {
             continue;
         }
         if c == b'"' || c == b'\'' {
-            let start = i;
-            skip_toml_string(b, &mut i);
-            count = count.saturating_add(i - start);
+            count = count.saturating_add(toml_string_decoded_bytes(b, &mut i));
             continue;
         }
         if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
@@ -119,10 +207,18 @@ fn from_toml_impl<const TRACK: bool>(
 ) -> Result<(Doc<'static>, Option<SourceMap>)> {
     check_input_len(src.len())?;
     if !limits.is_unlimited() {
-        // Cheap input-length heuristic excluding whitespace/comments outside
-        // strings. This mitigates but does not guarantee parser-side memory.
-        let byte_cap = limits.max_alloc_bytes.saturating_add(4096);
-        if toml_effective_bytes(src) > byte_cap {
+        // Independent total-length cap prevents comment/whitespace padding from
+        // making parser work unbounded; the effective-content heuristic skips
+        // comments/whitespace and counts estimated decoded string bytes.
+        let hard_total_cap = limits
+            .max_alloc_bytes
+            .saturating_mul(8)
+            .saturating_add(256 * 1024);
+        if src.len() > hard_total_cap {
+            return Err(Error::simple(ErrorCode::LimitExceeded));
+        }
+        let content_cap = limits.max_alloc_bytes.saturating_add(4096);
+        if toml_effective_bytes(src) > content_cap {
             return Err(Error::simple(ErrorCode::LimitExceeded));
         }
     }
@@ -763,9 +859,12 @@ fn convert_toml_item(
             }
             builder.end_array()?;
             let aot_range = if track {
-                non_empty_span(aot.span())
-                    .or_else(|| toml_item_range(item))
-                    .or(key_hint)
+                // Always union the array-of-tables span with all element table
+                // ranges: toml_edit may truncate aot.span() before appended
+                // sub-tables such as `[[fruits]]` followed by `[fruits.physical]`.
+                let mut range = toml_item_range(item);
+                extend_span(&mut range, key_hint);
+                range
             } else {
                 None
             };

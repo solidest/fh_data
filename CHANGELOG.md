@@ -2,6 +2,37 @@
 
 All notable changes to `fh_data` are documented here.
 
+## 0.4.4 — 2026-12-18
+
+### Fixed
+
+- **Schema JSON mapping**: valid UTF-8 `Value::Text`, valid `TextBytes` and
+  property/required keys keep ordinary JSON escaping (`~` unchanged).
+  `Value::Bytes`, invalid-UTF-8 `TextBytes`, and non-finite `Dec` emit typed
+  `$fh_data` marker objects (`bytes` / `text_bytes` / `dec`) so JSON Schema
+  semantics match `value_eq`; non-UTF-8 keys use `x-fh-data-raw-*` extension
+  fields or are explicitly rejected by new `Schema::try_to_json_schema()`
+  with `InvalidUtf8`. Serialization writes directly into the output buffer
+  without temporary Strings.
+- **TOML pre-check**: effective content counts estimated decoded string bytes
+  (so escape-heavy valid documents are not rejected) and an independent total
+  source-length hard cap `max_alloc_bytes * 8 + 262_144` prevents comment/
+  whitespace padding from bypassing parser-side mitigation. Both remain
+  documented input-length mitigations, not hard parser-memory guarantees.
+- **FhBin nested wide-object scratch**: reused slot tables use exact
+  `reserve_exact` and check actual `capacity()*8` against `max_scratch_bytes`,
+  preventing amortized Vec growth (e.g. 60 → 98 slots) from exceeding budget.
+- **TOML Array-of-Tables spans**: always union `aot.span()` with all element
+  table ranges via `toml_item_range`, covering appended subtables such as
+  `[fruits.physical]`.
+- **Schema wide-object performance**: validation and `apply_defaults` build
+  `HashMap` indexes above 32 properties/members instead of O(m²) linear scans.
+- **JSON scratch peak budget**: reserve peak now includes pending Node (16 B)
+  and KeyRef (8 B for keys), caps new scratch capacity at half the remaining
+  budget, and validates the reuse path; a 100-byte escaped root string is
+  rejected early at `max_alloc_bytes = 215` and accepted at 216.
+- Tests extended (`review_regressions` 19, `schema` 10) and docs synchronized.
+
 ## 0.4.3 — 2026-12-18
 
 ### Fixed

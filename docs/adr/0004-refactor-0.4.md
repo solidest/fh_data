@@ -88,9 +88,9 @@ FastHIL 的 `fh_spec`/`fh_dev`/`fh_review`/`fh_fault` 等上层模块长期需�
   `Diagnostic`（路径、错误码、期望/实际类型、带 `SourceMap` 的字节与行列位置）；
   默认值通过 `Schema::apply_defaults` 递归补齐缺失对象属性。
 - `JsonSchemaMapping` 扩展点/`Schema::to_json_schema` 输出基础 JSON Schema 文本；
-  非有限 `Dec` 以 `"NaN"`/`"inf"`/`"-inf"` 字符串表示，所有字节路径输出（Text/
-  TextBytes/Bytes、属性键、required 键）自 0.4.3 起统一使用单射 `~0`/`~xx` 编码；
-  FH 领域语义仍留在 `fh_spec`。
+  合法 UTF-8 文本/键按普通 JSON 转义；`Value::Bytes`、非法 UTF-8 `TextBytes`、非有限
+  `Dec` 使用带 `$fh_data` 类型标记的对象表示，非 UTF-8 属性键通过 `x-fh-data-raw-*`
+  扩展或 `try_to_json_schema` 显式 `InvalidUtf8` 处理；FH 领域语义仍留在 `fh_spec`。
 
 ### 2.7 格式解析与 serde 解耦（DATA-R07）
 

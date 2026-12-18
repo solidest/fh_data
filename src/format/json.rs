@@ -353,7 +353,7 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
     /// retained scratch capacity) before any allocation, so unbounded escaped
     /// strings cannot grow the scratch beyond `max_alloc_bytes`.
     #[inline]
-    fn reserve_scratch(&mut self, additional: usize) -> Result<()> {
+    fn reserve_scratch(&mut self, additional: usize, pending_meta: usize) -> Result<()> {
         if !self.limited || additional == 0 {
             return Ok(());
         }
@@ -370,23 +370,35 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
             .saturating_add(self.builder.keys.len().saturating_mul(8))
             .saturating_add(self.builder.aux.len());
         if need <= cap {
-            // Even when reusing retained capacity, account for both the
-            // retained scratch capacity and the pending bytes that will be
-            // copied into aux after parsing completes.
-            let peak = base.saturating_add(need).saturating_add(cap);
+            // Even when reusing retained capacity, account for retained
+            // scratch capacity, the pending bytes copied into aux, and the
+            // pending Node/KeyRef meta allocation.
+            let peak = base
+                .saturating_add(need)
+                .saturating_add(pending_meta)
+                .saturating_add(cap);
             if peak > self.limits.max_alloc_bytes {
                 return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
             }
             return Ok(());
         }
-        // After parsing, `need` bytes are copied to aux while the scratch
-        // capacity (>= need) is retained; bound that combined peak.
-        let fixed = base.saturating_add(need);
-        let allowed_cap = self.limits.max_alloc_bytes.saturating_sub(fixed);
-        if allowed_cap < need {
+        // The final peak is base + pending_meta + aux_copy(need) + scratch
+        // capacity; cap scratch capacity at half of the remaining budget so
+        // both the current build and the post-parse aux copy stay within
+        // max_alloc_bytes. If even exact capacity cannot fit, fail before
+        // growing.
+        let fixed_base = base.saturating_add(pending_meta);
+        let capacity_limit = self.limits.max_alloc_bytes.saturating_sub(fixed_base) / 2;
+        if need > capacity_limit {
             return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
         }
-        let desired = need.max(cap.saturating_mul(2)).max(16).min(allowed_cap);
+        let fixed = fixed_base.saturating_add(need);
+        let allowed_cap = self.limits.max_alloc_bytes.saturating_sub(fixed);
+        let desired = need
+            .max(cap.saturating_mul(2))
+            .max(16)
+            .min(capacity_limit)
+            .min(allowed_cap);
         let target = desired.max(need);
         self.scratch.reserve_exact(target - len);
         Ok(())
@@ -414,7 +426,7 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
             b'{' => self.parse_object(),
             b'[' => self.parse_array(),
             b'"' => {
-                let s = self.parse_string()?;
+                let s = self.parse_string(16)?;
                 if self.limited && self.scratch.len() > self.limits.max_alloc_bytes {
                     return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
                 }
@@ -483,7 +495,7 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
             if self.bytes.get(self.pos) != Some(&b'"') {
                 return Err(self.err(ErrorCode::InvalidSyntax));
             }
-            let key = self.parse_string()?;
+            let key = self.parse_string(24)?;
             if self.limited && self.scratch.len() > self.limits.max_alloc_bytes {
                 return Err(Error::new(ErrorCode::LimitExceeded, self.pos as u32));
             }
@@ -577,7 +589,7 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
         Ok(v)
     }
 
-    fn parse_string(&mut self) -> Result<JsonStr<'a>> {
+    fn parse_string(&mut self, pending_meta: usize) -> Result<JsonStr<'a>> {
         debug_assert_eq!(self.bytes.get(self.pos), Some(&b'"'));
         self.pos += 1;
         let start = self.pos;
@@ -594,7 +606,7 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
                     if escaped {
                         let chunk_len = self.pos - chunk_start;
                         if self.limited {
-                            self.reserve_scratch(chunk_len)?;
+                            self.reserve_scratch(chunk_len, pending_meta)?;
                         }
                         self.scratch.push_str(&self.src[chunk_start..self.pos]);
                         self.pos += 1;
@@ -608,7 +620,7 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
                     escaped = true;
                     let chunk_len = self.pos - chunk_start;
                     if self.limited {
-                        self.reserve_scratch(chunk_len)?;
+                        self.reserve_scratch(chunk_len, pending_meta)?;
                     }
                     self.scratch.push_str(&self.src[chunk_start..self.pos]);
                     self.pos += 1;
@@ -654,7 +666,7 @@ impl<'a, const TRACK: bool> Parser<'a, TRACK> {
                     };
                     chunk_start = self.pos;
                     if self.limited {
-                        self.reserve_scratch(ch.len_utf8())?;
+                        self.reserve_scratch(ch.len_utf8(), pending_meta)?;
                     }
                     self.scratch.push(ch);
                 }
