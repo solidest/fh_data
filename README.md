@@ -176,6 +176,7 @@ CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建、文档
 - [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)：基准测试报告（PRD 6.2 / 6.3、MessagePack 对照与 EiData 对标，含结论与复现方法）
 - [docs/OPTIMIZATION_PLAN.md](docs/OPTIMIZATION_PLAN.md)：优化改进方案与三轮实施结果（含 FhBin v2、DecodeLimits、API/工程升级）
 - [docs/ERROR_CODES.md](docs/ERROR_CODES.md)：错误码、位置/辅助字段约定与触发场景
+- [docs/API_STABILITY.md](docs/API_STABILITY.md)：公共 API 快照锁定（`api/fh_data.api`）与版本冻结策略
 - [docs/adr/README.md](docs/adr/README.md)：架构决策记录索引（[FhBin v2 唯一格式](docs/adr/0001-fhbin-v2-format.md)、[DecodeLimits](docs/adr/0002-decode-limits.md)）
 - [docs/COOKBOOK.md](docs/COOKBOOK.md)：场景化使用指南（零拷贝、构造/复用、编辑、宽对象索引、资源限制、v2 迁移）
 - [`examples/basic.rs`](examples/basic.rs)：端到端构造、编解码、访问与编辑示例

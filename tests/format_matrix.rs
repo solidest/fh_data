@@ -51,7 +51,16 @@ fn sample_doc() -> Doc<'static> {
 
 #[test]
 fn format_feature_dependencies() {
-    #[cfg(any(feature = "json", feature = "toml", feature = "msgpack"))]
+    // PRD FR-09 (3): each format feature activates the generic `serde` feature.
+    #[cfg(feature = "json")]
+    const {
+        assert!(cfg!(feature = "serde"));
+    }
+    #[cfg(feature = "toml")]
+    const {
+        assert!(cfg!(feature = "serde"));
+    }
+    #[cfg(feature = "msgpack")]
     const {
         assert!(cfg!(feature = "serde"));
     }

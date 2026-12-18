@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.85"
 description = "High-performance flat-DOM document tree library with FhBin binary format"
 license = "MIT OR Apache-2.0"
-repository = "https://example.invalid/fh_data"
+repository = "https://github.com/solidest/fh_data"
 
 [features]
 default = ["formats"]
