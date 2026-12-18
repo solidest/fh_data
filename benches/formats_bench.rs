@@ -620,7 +620,7 @@ fn env_info() -> JsonValue {
             "rmp-serde": version("rmp-serde"),
             "rmpv": version("rmpv"),
             "zerompk": version("zerompk"),
-            "toml": version("toml"),
+            "toml_edit": version("toml_edit"),
         }
     })
 }

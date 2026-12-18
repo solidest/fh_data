@@ -3,7 +3,7 @@
 | 项 | 内容 |
 |---|---|
 | 报告日期 | 2026-12-16（FhBin v2 升级后复测；0.2.0 格式支持升级后再次复测核心指标见 `docs/FORMAT_BENCHMARK_REPORT.md`） |
-| 被测版本 | `fh_data` 0.2.0（FhBin version 2 唯一格式 + 默认 `formats` API）；对照：`rmp-serde 1.3.1`、`rmpv 1.3.1`、`zerompk 0.8.0`、`eidata 0.4.0` |
+| 被测版本 | `fh_data` 0.2.0 历史基线（FhBin version 2 唯一格式 + 默认 `formats` API）；0.4.0 复测见 `bench/results/latest.json` 与 `docs/REFACTOR_REPORT.md`（FhBin v2 字节格式未变）；对照：`rmp-serde 1.3.1`、`rmpv 1.3.1`、`zerompk 0.8.0`、`eidata 0.4.0` |
 | 机器/工具链 | Apple M5 Max / 128 GiB / macOS Darwin 27.0.0 (arm64)；rustc 1.95.0；单线程；release：`opt-level=3`、`lto="thin"`、`codegen-units=1` |
 | 方法 | 固定语料；仓库/MessagePack 基准每指标预热后 7 次测量取中位数；EiData 同进程对标由 3 次完整 harness 运行按指标取中位数；分配探针使用计数全局分配器 |
 | 数据来源 | `bench/results/latest.json`（默认 formats 构建）、`bench/results/latest_no_default.json`（no-default 对照）、`bench/results/formats_latest.json`（格式适配基准）；`bench/results/eidata_compare.json`（3-run median）；`bench/results/eidata_compare_baseline.json`（升级前 v0.1.0 v1 基线） |
@@ -104,7 +104,7 @@
 | 数据模型 | 均 16B 节点 + 前序扁平 DOM + 零拷贝字符串/键 + 不可 Clone 的 `Doc` + `DocMut`/`freeze`；fh 新增 FhBin v2 紧凑格式、`DecodeLimits`、借用标量写入/替换 API。 |
 | 独有/更强 | 任意非 UTF-8 键字节查找、零分配路径/指针解析、FhBin v2 体积（`small` -23%、`config` -11%、`large` -11%）、`DocBuilder` 复用 1.62×、明确深度上限128/小端/纯安全 Rust。 |
 | EiData 领先 | JSON 解析/输出、流式、Minify、深度 512、`no_std+alloc` 等（本轮不覆盖）。 |
-| 测试/工程 | fh_data 默认构建（formats + serde）138 项测试全通过，`--no-default-features` 核心 80 项全通过；含 v2 golden 向量、非规范 tag 拒绝、DecodeLimits 边界、格式适配/跨格式矩阵与畸形测试、Miri/fuzz CI 与基准门禁；`fuzz/` 含 FhBin 与三类格式 cargo-fuzz 目标及种子语料。 |
+| 测试/工程 | fh_data 0.2.0 历史测试（默认 formats + serde）138 项全通过，`--no-default-features` 核心 80 项全通过；0.4.0 增加重构底座测试与 feature 矩阵；含 v2 golden 向量、非规范 tag 拒绝、DecodeLimits 边界、格式适配/跨格式矩阵与畸形测试、Miri/fuzz CI 与基准门禁；`fuzz/` 含 FhBin 与三类格式 cargo-fuzz 目标及种子语料。 |
 
 **结论**：FhBin v2 升级后体积全面改善（`deep_nested` 2.18→1.09×、`small_doc` 1.61→1.22×），PRD 6.2/6.3 全部达标线与目标通过；EiData 对标多数语料编解码反超，原残余项 `ints_100k` 编码（现 **1.209×**）与小数组随机访问（现 **1.042×**）已在 0.2.0 后优化解决，详见 `docs/OPTIMIZATION_PLAN.md` §10。
 

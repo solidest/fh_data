@@ -3,11 +3,11 @@
 | 项 | 内容 |
 |---|---|
 | 文档名称 | fh_data 技术设计文档 |
-| 版本 | v1.4 |
+| 版本 | v1.5 |
 | 日期 | 2026-12-18 |
-| 状态 | 核心已实现；外部格式支持 API 与统一 `tracing` 基线已实现（见 §5.1、§5.2 与 ADR 0003） |
-| 需求基线 | `docs/PRD.md` v2.4 |
-| 关联文档 | `README.md`、`docs/FHBIN_SPEC.md`（FhBin 格式规范，本文章节 4 为设计说明）、`docs/UPGRADE.md`（JSON / TOML / MessagePack 格式支持升级方案）、`docs/adr/0003-tracing-baseline.md`（统一 tracing 基线） |
+| 状态 | 核心、外部格式支持 API、统一 `tracing` 基线与 0.4.0 重构底座已实现（见 §5.1～§5.3 与 ADR 0003/0004） |
+| 需求基线 | `docs/PRD.md` v2.5 |
+| 关联文档 | `README.md`、`docs/FHBIN_SPEC.md`（FhBin 格式规范，本文章节 4 为设计说明）、`docs/UPGRADE.md`（JSON / TOML / MessagePack 格式支持升级方案）、`docs/CANONICAL.md`（规范化内容形式）、`docs/REFACTOR_REPORT.md`（0.4.0 验收报告）、`docs/adr/0003-tracing-baseline.md`、`docs/adr/0004-refactor-0.4.md` |
 
 > 本文档回答"**如何实现** PRD 定义的需求"：数据结构、内存布局、格式布局、API 形态与关键算法。PRD 定义"**做什么**"，两者冲突时以 PRD 为准并修订本文档。FhBin 字节布局的**规范文本**以独立格式规范为唯一事实源，本文第 4 章描述其设计意图与校验流程。
 
@@ -23,7 +23,7 @@
 
 ## 2. 总体架构
 
-单 crate，默认构建启用 `formats`（`json` / `toml` / `msgpack` 与 `serde` 及对应格式依赖）；`tracing` 与 `getrandom` 为必需基础依赖（不通过 feature 关闭）。可通过 `default-features = false`（或关闭默认 feature）排除格式/serde 可选依赖，此时仅保留 `tracing`/`getrandom` 基础依赖。
+单 crate，默认构建启用 `formats`（`json` / `toml` / `msgpack`；0.4.0 起与 `serde` 解耦，`toml` 仅依赖 `toml_edit` 最小解析特性，`json`/`msgpack`/`schema` 无第三方依赖）；`tracing` 与 `getrandom` 为必需基础依赖（不通过 feature 关闭）。可通过 `default-features = false`（或关闭默认 feature）排除格式/serde/schema 可选依赖，此时仅保留 `tracing`/`getrandom` 基础依赖。
 
 ```text
 src/
@@ -43,7 +43,15 @@ src/
     encode.rs     FhBin 编码器
     decode.rs     FhBin 解码器
   serde_impl.rs   feature = "serde"：Serialize / Deserialize 适配
-  trace.rs        统一 tracing 基线：Span/字段/错误事件、TraceContext 注入
+  trace.rs        统一 tracing 基线：Span/字段/错误事件、共享 TraceContext/25B 编码/hex/随机 helper
+  source.rs       SourceMap/SourceSpan/LineCol 与解析器稀疏 span 构建器（§5.3）
+  diagnostic.rs   零分配 Diagnostic/ErrorDetail、PathStack、Doc::path_of/diagnose_error
+  diag_path.rs    内部 owned JSON Pointer 构建辅助
+  merge.rs        多文档合并、Origin/OriginMap、冲突与可插拔策略
+  diff.rs         确定性语义 diff、校验式 Patch/PatchOp 应用
+  canonical.rs    规范化内容编码与流式稳定摘要（SHA-256，§5.3）
+  schema.rs       feature = "schema"：轻量 Schema 描述符、批量校验、默认值、JSON Schema 映射
+  stream.rs       零分配 DocCursor/DocVisitor、DocMemory 与 DecodeLimits 映射
   format/         外部格式支持适配（JSON / TOML / MessagePack，feature 门控；见 §5.1）
     mod.rs        公共值映射/错误辅助
     json.rs       feature = "json"：JSON 编解码适配
@@ -514,14 +522,15 @@ API 细节约定：
 
 | Feature | 依赖 | 能力 |
 |---|---|---|
-| 默认（`default = ["formats"]`） | `formats` | FhBin / 访问 / 编辑 / 构造 + 三类格式 API | 默认构建包含三类格式支持 |
-| `serde` | `dep:serde` | 通用 `Serialize` / `Deserialize`（既有） | 默认构建经格式 feature 间接启用 |
-| `json` | `serde`、`dep:serde_json` | JSON API |
-| `toml` | `serde`、`dep:toml` | TOML API |
-| `msgpack` | `serde`、`dep:rmp-serde` | MessagePack API |
-| `formats` | `json` + `toml` + `msgpack` | 聚合 feature |
+| 默认（`default = ["formats"]`） | `formats` | FhBin / 访问 / 编辑 / 构造 + 三类格式 API | 默认构建包含三类格式支持（不含 `serde`/`schema`） |
+| `serde` | `dep:serde` | 通用 `Serialize` / `Deserialize`（既有） | 0.4.0 起需显式启用，不由格式 feature 传递启用 |
+| `json` | 无 | JSON API + `*_with_source` | 自有严格解析/写出 |
+| `toml` | `dep:toml_edit`（`parse`,`unbounded`） | TOML API + `*_with_source` | 无 `serde`/`toml` 传递依赖 |
+| `msgpack` | 无 | MessagePack API | 自有严格解析/写出 |
+| `formats` | `json` + `toml` + `msgpack` | 聚合 feature | 不隐含 `serde`/`schema` |
+| `schema` | 无 | 轻量 Schema 批量校验（可选，默认关闭） | §5.3 |
 
-默认构建必须包含 `json`、`toml`、`msgpack` 三类格式 API（经 `default = ["formats"]`）。格式能力隔离在格式模块内，核心 FhBin/访问/构造代码不因启用格式能力改变；通过 `default-features = false` 可关闭默认 feature 并按需启用，此时依赖树无第三方格式/serde 依赖（`tracing`/`getrandom` 基础依赖除外）且与核心实现一致。
+默认构建必须包含 `json`、`toml`、`msgpack` 三类格式 API（经 `default = ["formats"]`）。格式能力隔离在格式模块内，核心 FhBin/访问/构造代码不因启用格式能力改变；通过 `default-features = false` 可关闭默认 feature 并按需启用，此时依赖树无第三方格式/serde 依赖（`tracing`/`getrandom` 基础依赖除外）且与核心实现一致。0.4.0 起 `formats` 不再传递启用 `serde`（`cargo tree --no-default-features --features formats` 仅含 `toml_edit` 解析闭包与必需基线依赖）。
 
 **API 形态**
 
@@ -567,10 +576,10 @@ impl Doc<'_> {
 - 模块布局：`src/format/mod.rs`（共享长度检查、键唯一性校验、I/O 错误与栈格式化辅助）、`src/format/json.rs`、`src/format/toml.rs`、`src/format/msgpack.rs`，均按各自 feature 条件编译；公开方法以条件 `impl` 块挂载于 `Doc`，不新增公开模块/重导出。
 - **JSON**：自有严格 RFC 8259 解析器与确定性紧凑写出器。解析经 `DocBuilder::with_source`：无转义字符串/键直接用 `str_borrowed`/`key_borrowed` 绑定输入偏移（`key_borrowed` 为 crate 内部新增方法），转义结果经解析器复用的暂存 `String` 写入 `aux`（`DATA_AUX`/`KEY_AUX` 标记）；`from_json_owned` 将 `String::into_bytes()` 移入 `Store.owned` 并保留 aux 偏移；输出先校验重复键/不可表示值，再通过通用 sink 直接写 `Vec<u8>` 或 `io::Write`，容量按主缓冲长度 + 节点数预估；整数使用栈上十进制格式化避免 `fmt` 开销。
 - **MessagePack**：自有解码/编码器，覆盖全部标准 tag；`from_msgpack` 用借出式 `str_borrowed`/`bytes_borrowed`/`key_borrowed` 零拷贝引用输入；`from_msgpack_owned` 将 `Vec<u8>` 移入 `Store.owned`（偏移不变，无复制）；`map` 键严格限定 `str`/`bin` 并校验 UTF-8，重复键由解析后 `validate_object_keys_unique` 统一判定；输出校验后流式写入，整数最短 tag、`Dec` 固定 `f64` 位型；对象键按 UTF-8 合法性编码为 `str` 或 `bin`。
-- **TOML**：解析使用 `toml` 0.8（`preserve_order` 保持表顺序、`unbounded` 解除其 80 层默认递归限制）；自有词法深度预扫描按 128 容器精确校验数组/内联表/点号键/表头并跳过字符串与注释，深度 >16 时在专用 16 MiB 栈线程中解析以避免小栈溢出；解析结果经 `DocBuilder` 转为 owned `Doc`（日期时间 `Datetime::to_string()` → 规范化 RFC 3339 `Text`）；写出由自有确定性写出器完成（标量在前、嵌套表/表数组在后，裸键/引号键与转义，表数组 `[[...]]`，混合数组对象报 `UnsupportedValue`）。
+- **TOML**：解析使用 `toml_edit` 0.22 仅解析特性（`default-features = false, features = ["parse", "unbounded"]`，无 `serde`；通过 `ImDocument::parse` 获取 `Table`/`Item`/`Value` 与源 span，`unbounded` 解除递归限制）；自有词法深度预扫描按 128 容器精确校验数组/内联表/点号键/表头并跳过字符串与注释，深度 >16 时在专用 16 MiB 栈线程中解析以避免小栈溢出；解析结果经 `DocBuilder` 转为 owned `Doc`（日期时间 `to_string()` → 规范化 RFC 3339 `Text`）；写出由自有确定性写出器完成（标量在前、嵌套表/表数组在后，裸键/引号键与转义，表数组 `[[...]]`，混合数组对象报 `UnsupportedValue`）。`from_toml_with_source` 等记录解析器提供的 span（缺失时回退到值/表范围）。
 - **资源限制**：格式 API 提供 `from_*_with_limits(..., DecodeLimits)` 变体（JSON slice/owned、MessagePack borrowed/owned、TOML），按节点数/键数/逻辑分配字节（16B 节点 + 8B KeyRef + aux/暂存字节）限制不可信输入，超限返回 `LimitExceeded`；默认接口走 `DecodeLimits::unlimited()` 且仅保留单次布尔分支。
 - **测试与基准**：`tests/format_json.rs`、`tests/format_toml.rs`、`tests/format_msgpack.rs`、`tests/format_fuzz.rs` 覆盖往返、映射边界、严格语法、重复键、深度 128/129、零拷贝指针归属、owned 无复制、截断/位翻转/随机字节；`tests/conformance_{json,toml,msgpack}.rs` 提供规范一致性用例与参考实现差分；`tests/property_roundtrip.rs` 提供确定性随机文档属性往返与编辑模型；`tests/format_alloc.rs` 验证分配/零拷贝/writer 失败路径；`tests/toml_scanner.rs` 覆盖 TOML 词法深度扫描；`tests/format_limits.rs` 覆盖资源限制；`tests/error_metadata.rs` 锁定错误码/位置/Display；`benches/formats_bench.rs` 为独立固定语料格式基准（结果 `bench/results/formats_latest.json`、基线 `bench/results/formats_baseline.json`、报告 `docs/FORMAT_BENCHMARK_REPORT.md`），`bench/check_regression.py` 对语料校验和/吞吐/分配数做门禁。
-- **发布版本与 MSRV**：0.2.0；`rust-version = "1.85"`（受 `rmp-serde`/`rmpv` 1.85 MSRV 与核心 `const` 数值转位 API 1.83 约束，高于 `serde_json` 1.71 / `toml` 1.66；适用于库及正常依赖，dev-dependencies 如 `zerompk` 需更新工具链）。
+- **发布版本与 MSRV**：0.2.0 起提供；0.4.0 迁移 TOML 解析器并解耦 `serde`；`rust-version = "1.85"`（受核心 `const` 数值转位 API 1.83 与可选 `toml_edit`/测试 dev-dependencies 约束；适用于库及正常依赖，dev-dependencies 如 `zerompk` 需更新工具链）。
 
 ### 5.2 统一 `tracing` 故障追溯基线（0.3.0 实现）
 
@@ -588,6 +597,20 @@ impl Doc<'_> {
 - 错误路径在返回前于当前 Span 内输出事件：`target="fh_data"`、消息 `"fh_data.error"`，字段 `code`（`ErrorCode::name()` 静态 str）、`pos`（可选 u64）、`operation`、`format`（`fhbin`/`json`/`toml`/`msgpack`）、`bytes`（可选 usize）；`InvalidStructure`/`LengthOverflow`/`InvalidOperation` 为 `error`，其余（语法/UTF-8/重复键/限制/不可表示等）为 `warn`。`record_result` 只在 `Err` 分支调用冷路径，不构造格式化字符串，保留 `Result`/错误码/位置语义。
 - 无 subscriber 时 `span_enabled!` 返回 false，跳过随机数与字段构造；`bench/tracing_overhead.py` 在同一 release 测试二进制中测量“Span 检查 + 错误分支”相对实际操作耗时的开销（3 次运行指标中位数，全部 ≤0.13%），并配对基线版本验证分配次数/字节无新增；`bench/check_regression.py` 校验 `bench/results/tracing_overhead.json` 的 ≤1% 与无分配回归门禁。
 - 库不依赖 `tracing-subscriber`/exporter、不初始化全局 subscriber、不写 stdout/stderr；测试 dev-dependency 使用 `tracing-subscriber` 验证兼容性，`tests/tracing_contract.rs` 校验 Span 名称/级别/字段、上下文继承/覆盖、错误事件字段/所在 Span、无 subscriber 行为。
+
+### 5.3 0.4.0 通用文档/诊断/摘要/校验/流式底座（已实现）
+
+> 对应 PRD v2.5 FR-11 / AC-14、`docs/REFACTOR_REPORT.md` 与 ADR 0004。领域中立：不引入 FH 信号表/作业/审核 Finding 语义。
+
+- **SourceMap（`source.rs`）**：`SourceSpan { byte_start, byte_end, line_start, column_start, line_end, column_end }`（一基行列、列按 Unicode 标量、终点开）与 `LineCol`；`SourceMap` 存储按 `NodeId` 排序的稀疏 `(id, start, end)` 表、行起点表与 UTF-8 续字节表，不保留源文本；`span/span_for_node/span_by_pointer/span_by_path/line_col/memory_bytes` 查找为二分，内存有界。JSON/TOML 解析器使用 `const TRACK: bool` 单态化：`<false>` 不构造 `SourceMapBuilder`，`<true>` 记录值 token 区间；`*_with_source` 返回 `(Doc, SourceMap)`。二进制格式无行列映射，以 `Error::position`/`Doc::path_of` 表示字节/节点位置。
+- **结构化诊断（`diagnostic.rs`/`diag_path.rs`）**：`Error` 保持 `Copy`（`ErrorCode`+pos+aux）；`Diagnostic<'a>`/`ErrorDetail<'a>` 携带 `ErrorCode`、固定 128 段 `PathStack<'a>`（`Key(&'a [u8])`/`Index(u32)`）、`expected/actual: Option<ValueTag>`、字节区间与可选行列；`Display` 直接将 RFC 6901 pointer 写入 formatter（零堆分配）；`Doc::path_of(node_id)` 与 `Doc::diagnose_error(err, map)` 桥接既有 `Error`（位置视为节点 id）到结构化诊断。`PathStack::write_pointer` 边界检查无分配，`to_pointer_string` 供格式化为字符串。
+- **共享 TraceContext（`trace.rs`）**：0.4.0 在 `TraceContext` 上提供 25 字节小端 `encode()`/`decode()`（`ErrorCode::Truncated` 长度不符）、`LEN`/`WIRE_LEN`、`from_raw`、`is_sampled`、`trace_id_hex`/`span_id_hex`、`format_trace_id`/`format_span_id`、`random_trace_id`/`random_span_id`、`random_root`/`child`；Span 字段构造复用这些 helper（栈上 `[u8;32]/[u8;16]`，无堆分配）。线布局与 `fh_rpc` PREAMBLE 25 字节字段一致；`fh_rpc` 侧采用由 RPC-R02 收尾。
+- **merge（`merge.rs`）**：输入 `MergeInput { id, doc, source_map }`（引用文档与 id/可选取自 SourceMap）；将文档转为拥有 `MVal` 树并记录每个值 `Origin { doc_id, span }`；对象递归合并（左成员顺序保持、右侧新成员追加），非对象冲突按 `MergePolicy` 处理：`MergeStrategy::{Overwrite,KeepExisting,Error,AppendArrays}` 或闭包 `Fn(&str, ValueTag, ValueTag) -> ConflictAction`；每次冲突追加 `Conflict { pointer, left, right, left_tag, right_tag }`；最终经 `DocBuilder` 重建 owned `Doc` 与按 `NodeId` 排序的 `OriginMap`。多输入按顺序两两合并；`Error` 策略返回 `KeyExists`。
+- **diff/patch（`diff.rs`）**：语义比较使用无需分配的 `node_eq`（对象成员顺序无关，数组按下标，`Dec` 精确比较）；`diff_nodes` 对对象按原始键字节排序遍历，对数组先处理共有下标、再按升序生成 Added、按降序生成 Removed（保证顺序 patch 下标有效）；`DiffEntry { kind, pointer, old, new }`；`Diff::to_bytes` 输出 `fh_data.diff.v1\0` + 计数 + 每条 kind/pointer/canonical 值字节。`PatchOp::{Add,Remove,Replace}` 在 `Value` 树（`node_to_value`/`value_to_doc`）上先解析 RFC 6901 pointer 再校验旧值/键/下标/容器类型，失败不修改输入；成功重建 owned `Doc`。
+- **canonical（`canonical.rs`，规范见 `docs/CANONICAL.md`）**：`CANONICAL_PREFIX = b"fh_data.canonical.v1\0"`；tag 0x00–0x08；`u32` 小端长度；`Dec` NaN→`0x7ff8000000000000`、±0→0；Object 键按原始字节排序并拒绝重复键；Text 校验 UTF-8、Bin 不校验；`CanonicalSink` 抽象支持 `Vec<u8>`/`Sha256`/`StableHasher`/`&mut T`；`StableHasher` 直接用流式 SHA-256 消化规范字节（根数组/标量零分配，对象仅 O(m) 临时排序数组）；`stable_hash` 与 `canonical_bytes` 共享 `write_canonical`。
+- **schema（`schema.rs`，`feature = "schema"`）**：`Schema { kind: SchemaKind, default: Option<Value> }`；`SchemaKind::{Any,Null,Bool,Int{min,max},Dec{min,max},Text{min_len,max_len},Bin{...},Enum(Vec<Value>),Array{items,min_items,max_items},Object{properties,required,allow_additional}}`；`Schema::validate(doc, source_map, &mut Vec<Diagnostic>)` 单次遍历收集多个错误（TypeMismatch/ValueOutOfRange/UnsupportedValue/UnsupportedType/KeyNotFound/InvalidUtf8），路径键借用文档/模式，`source_map` 存在时附加字节与行列；`apply_defaults` 递归补齐缺失对象属性（保持既有顺序，追加默认属性）；`JsonSchemaMapping` trait 与 `Schema::to_json_schema` 提供映射扩展点。feature 关闭时模块条件不编译。
+- **stream（`stream.rs`）**：`DocCursor` 使用 `[Option<Frame>; 129]` 固定栈（每帧 `NodeView`、`next_id`、`remaining`、`child_index`、`path_pushed`）与 `PathStack`，按 `subtree_size()` O(1) 前进到下一兄弟；发出根与每个节点的 `Enter`，容器完成后 `Leave`；`skip_children` 清零剩余；`Iterator` 委托 `next_item()`。`DocVisitor`/`walk_doc`/`walk_view` 支持 Continue/SkipChildren/Stop。`DocMemory` 统计 `logical_size`（key payload + text + bin + scalar 负载）、`node_count`/`node_storage_bytes`(16B/节点)、`key_count`/`key_table_bytes`(8B/键表项)/`key_payload_bytes`、`text_bytes`/`bin_bytes`、`primary_bytes`/`aux_bytes`、`total_bytes`；`to_decode_limits()` 与 `DecodeLimits::from_memory_usage` 映射节点/键表预算。
+- **基准与门禁**：`benches/refactor_bench.rs`（`cargo bench --bench refactor_bench`）生成 `bench/results/refactor_latest.json`（基线 `refactor_baseline.json`）；`bench/check_regression.py` 校验 SourceMap 覆盖/开销/内存、流式摘要/遍历零分配、diff/patch 往返与吞吐不退化。结果见 `docs/REFACTOR_REPORT.md`。
 
 ## 6. 关键算法
 
@@ -692,7 +715,7 @@ PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与�
 
 ## 9. 测试与基准计划
 
-（与 PRD D3–D5、AC-01～AC-12 对齐）
+（与 PRD D3–D5、AC-01～AC-14 对齐）
 
 - **单元测试**：每个模块内部的边界与算法测试（varint 极值/最短性、位域打包、路径解析、数值解析溢出与边界、哈希一致性）。
 - **属性/往返测试**：随机生成文档（各类型、深浅嵌套、宽对象、空容器、标量根、转义/非 UTF-8 键、非法 UTF-8 文本）→ encode → decode → 与原文等价；再编码字节完全一致（确定性）。equivalence 按 PRD 比较规则（含顺序无关/顺序相关）。
@@ -700,7 +723,7 @@ PRD 6.3 MessagePack 对照（`rmp-serde` + `rmpv` + `zerompk`，同一语料与�
 - **编辑/构造器测试**：每个编辑操作前后不变量（validate 全通过）、顺序、子树整体移除、失败不改变状态；`DocBuilder` 与 `DocMut` 构造同构文档结果一致（AC-06）；借出式写入的偏移正确性与 `source` 越界拒绝。
 - **性能基准**：固定语料（典型配置、大文档、宽对象、深层嵌套、数值密集、字符串密集）；`--release`、`lto="thin"`、`codegen-units=1`、单线程；多次取中位数结果写 `bench/results/latest.json`；对 4 个待补项先建基准再实现优化。
 - **分配测试**：访问热路径零分配、解码 ≤ 4 次分配、复用构造零新分配（可用计数分配器在测试构建中验证）。
-- **feature 矩阵**：默认构建（包含 `formats`）`cargo test`、`cargo test --no-default-features`、`cargo test --no-default-features --features serde`、单独/组合格式 feature 测试；格式功能往返、映射边界、错误、畸形输入与零拷贝测试已覆盖（AC-12）。
+- **feature 矩阵**：默认构建（`formats`，不含 `serde`/`schema`）`cargo test`、`cargo test --no-default-features`、单独/组合格式 feature、`schema`、`serde` 测试；格式功能往返、映射边界、错误、畸形输入与零拷贝测试已覆盖（AC-12/AC-14）；新增 `tests/refactor_*`、`tests/trace_context.rs`、`tests/schema.rs` 覆盖 0.4.0 底座。
 - **校验与安全**：`validate`/`validate_strict` 对人为破坏的内部状态能检出；大端目标编译失败（可用交叉编译检查）。
 - **已决语义回归测试**（锁住第 12 章决策）：`Dec` 精确比较（`-0.0 == +0.0`、NaN == NaN、纳秒级差异不等）；FhBin 对 `-0.0`/`NaN`/`±Inf` 位型逐位往返；数字解析对 `1e999`/`1e-400` 返回 `NumberOutOfRange`；标量文本格式化非有限值输出（`NaN`/`inf`/`-inf`）；`to_mut()` 对非法 UTF-8 文本/键返回 `InvalidUtf8`、`to_mut_shallow()` 容器置空；`DocBuilder` 重复键由 `validate_strict()` 检出；字典启用与内联两种编码形态均可解码；尾随/声明外多余字节被拒绝。
 

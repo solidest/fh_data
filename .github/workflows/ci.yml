@@ -19,6 +19,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Clippy (no default features)
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
       - name: Build examples
         run: cargo build --examples
       - name: Build fuzz targets
@@ -27,15 +29,33 @@ jobs:
         run: cargo doc --no-deps --all-features
       - name: Doc tests
         run: cargo test --doc --all-features
-      - name: Core dependency tree check (default-features = false)
+      - name: Core dependency tree check (required tracing baseline only)
         run: |
           tree="$(cargo tree --no-default-features --edges normal --prefix none)"
           echo "$tree"
-          lines="$(printf '%s\n' "$tree" | sed '/^$/d' | wc -l | tr -d ' ')"
-          test "$lines" -eq 1
-      - name: "Tests (default: formats + serde)"
+          echo "$tree" | grep -q '^tracing '
+          echo "$tree" | grep -q '^getrandom '
+          if echo "$tree" | grep -Eq '^(serde|serde_json|rmp-serde|toml|toml_edit) '; then
+            echo "unexpected optional dependency in core tree"
+            exit 1
+          fi
+      - name: Format/schema dependency decoupling check (formats without serde)
+        run: |
+          tree="$(cargo tree --no-default-features --features formats --edges normal --prefix none)"
+          echo "$tree"
+          echo "$tree" | grep -q '^toml_edit '
+          if echo "$tree" | grep -Eq '^(serde|serde_json|rmp-serde|toml) '; then
+            echo "format features must not transitively enable serde/toml"
+            exit 1
+          fi
+          cargo tree --no-default-features --features schema --edges normal --prefix none | tee /tmp/schema_tree.txt
+          if grep -Eq '^(serde|serde_json|rmp-serde|toml|toml_edit) ' /tmp/schema_tree.txt; then
+            echo "schema feature must add no third-party dependencies"
+            exit 1
+          fi
+      - name: "Tests (default: formats, no serde/schema)"
         run: cargo test --no-fail-fast
-      - name: "Tests (no default features: core zero third-party deps)"
+      - name: "Tests (no default features: core tracing baseline only)"
         run: cargo test --no-default-features --no-fail-fast
       - name: Tests (serde only)
         run: cargo test --no-default-features --features serde --no-fail-fast
@@ -45,12 +65,15 @@ jobs:
         run: cargo test --no-default-features --features toml --no-fail-fast
       - name: Tests (msgpack only)
         run: cargo test --no-default-features --features msgpack --no-fail-fast
+      - name: Tests (schema only, zero third-party deps)
+        run: cargo test --no-default-features --features schema --no-fail-fast
       - name: Tests (format combinations)
         run: |
           cargo test --no-default-features --features json,toml --no-fail-fast
           cargo test --no-default-features --features json,msgpack --no-fail-fast
           cargo test --no-default-features --features toml,msgpack --no-fail-fast
           cargo test --no-default-features --features formats --no-fail-fast
+          cargo test --no-default-features --features formats,serde,schema --no-fail-fast
           cargo test --all-features --no-fail-fast
       - name: Tests (release, default features)
         run: cargo test --release --no-fail-fast

@@ -4,9 +4,10 @@
 
 - 高性能为项目优先考量的第一目标，并以可重复基准持续验证（结果见 `bench/results/latest.json`）
 - 纯 Rust 安全实现，不要求调用方使用 `unsafe`；仅支持小端目标
-- `serde` 互操作（feature = `"serde"`，P2，不作为性能关键路径）
+- `serde` 互操作（显式 feature = `"serde"`，P2，不作为性能关键路径；0.4.0 起格式 feature 不再传递启用 `serde`）
 - 外部格式支持 API（JSON / TOML / MessagePack，0.2.0 起默认启用）：**默认构建包含三类支持**（`default = ["formats"]`，features = `"json"` / `"toml"` / `"msgpack"` / `"formats"`，详见 [docs/UPGRADE.md](docs/UPGRADE.md) 与下方映射限制）；可用 `default-features = false` 关闭格式与 `serde` 依赖（`tracing` 故障追溯基线为必需基础依赖，见下文）
 - 统一 `tracing` 故障追溯基线（0.3.0 起）：默认启用 trace 级 Span 与错误事件，无 subscriber 时 no-op、不初始化全局 subscriber、不直接写日志；固定 `fh.trace_id`/`fh.span_id`/`fh.parent_span_id`/`fh.trace_flags` 字段（[docs/adr/0003-tracing-baseline.md](docs/adr/0003-tracing-baseline.md)）
+- 通用文档/诊断/摘要底座（0.4.0）：`SourceMap` 文本行列定位、零分配结构化 `Diagnostic`、多文档 `merge`/来源追踪/确定性 `diff`/校验式 `patch`、规范化 `canonical_bytes`/`stable_hash` 流式摘要、可选 `schema` 批量校验、零分配流式游标/访问器与内存/`DecodeLimits` 核算（[docs/REFACTOR_REPORT.md](docs/REFACTOR_REPORT.md)、[docs/CANONICAL.md](docs/CANONICAL.md)、[ADR 0004](docs/adr/0004-refactor-0.4.md)）
 
 ## 值类型
 
@@ -30,7 +31,12 @@
 - **可选解码资源限制**：`DecodeLimits`（节点数/键数/逻辑分配字节上限）+ `decode_with_limits` / `decode_owned_with_limits`，默认 `decode` 不限制且不改变热路径性能；超限返回 `LimitExceeded`。
 - **数值辅助**：`parse_i64`/`parse_f64`（拒绝非有限结果与下溢丢精度）、`format_i64`/`format_f64`（最短往返表示；非有限值输出 `NaN`/`inf`/`-inf`）。
 - **错误**：`Result<T, Error>`；`Error` 为 `Copy`、无堆分配，携带 `ErrorCode` 与可选位置；`ErrorCode` 为 `#[non_exhaustive]`；`DocMut::text`/`text_bytes`/`bytes` 与数组便捷构造对超限长度返回 `LengthOverflow`；完整错误码与位置约定见 [docs/ERROR_CODES.md](docs/ERROR_CODES.md)。
-- **比较与哈希**：类型不同即不等；`Dec` 精确比较（`-0.0 == +0.0`、`NaN == NaN`，无容差）；`Object` 默认顺序无关，`eq_ordered` 要求顺序一致；`Hash` 与相等语义一致。`Doc`/`NodeView` 只实现 `PartialEq`，不实现 `Eq`。
+- **定位与诊断（0.4.0）**：`SourceMap`/`SourceSpan`/`LineCol`（稀疏节点 span + 行起点/UTF-8 续字节表，查找有界内存；JSON/TOML 提供 `*_with_source` 变体）；`Diagnostic<'a>`/`ErrorDetail<'a>` + 固定 128 级 `PathStack`（JSON Pointer、期望/实际 `ValueTag`、字节区间与行列位置）；`Doc::path_of`、`Doc::diagnose_error`。`Error` 仍为 `Copy`/无堆分配。
+- **合并、diff/patch（0.4.0）**：`merge`/`merge_with_origin`/`merge_with_strategy`/`merge_with_policy`（覆盖/保留/报错/数组追加 + 自定义策略 hook）；`Origin`/`OriginMap` 追踪来源（文档 ID + `SourceSpan`）；冲突报告含 pointer 与双方来源/tag；`diff`（对象键序无关、数组按下标、字节级确定 `to_bytes`）与 `Patch`/`PatchOp` 校验后应用；`MergeInput` 可选携带 `SourceMap`。
+- **规范化内容哈希（0.4.0）**：`CANONICAL_PREFIX` = `fh_data.canonical.v1\0`；对象键按原始字节排序、Text/Bin 域分离、`Dec` NaN/±0 规范化；`canonical_bytes`/`write_canonical`/`write_canonical_node`/`CanonicalSink`/`StableHasher`/`Sha256`/`stable_hash` 与 `Doc::canonical_bytes`/`Doc::stable_hash`；大文档可流式摘要（100k 节点零分配），规范与向量见 [docs/CANONICAL.md](docs/CANONICAL.md)。
+- **可选轻量 Schema（0.4.0，`feature = "schema"`）**：`Schema`/`SchemaKind`（类型/范围/枚举/必填/默认值/数组长度/路径约束）、`validate_schema`/`Schema::validate`（一次收集多个错误，带路径、`SourceMap` 行列与错误码）、`Schema::apply_defaults`、`JsonSchemaMapping`/`Schema::to_json_schema`；关闭 feature 时零代码/零依赖。FH 领域语义仍由 `fh_spec` 承担。
+- **流式访问与内存核算（0.4.0）**：`DocCursor`（Enter/Leave + 路径，固定栈零分配）、`DocVisitor`/`walk_doc`/`walk_view`（Continue/SkipChildren/Stop）、`DocMemory`/`Doc::memory_usage`/`logical_size` 与 `DecodeLimits::from_memory_usage` 映射。
+- **比较与哈希**：类型不同即不等；`Dec` 精确比较（`-0.0 == +0.0`、`NaN == NaN`，无容差）；`Object` 默认顺序无关，`eq_ordered` 要求顺序一致；`Hash` 与相等语义一致。`Doc`/`NodeView` 只实现 `PartialEq`，不实现 `Eq`。跨进程/跨格式内容摘要使用 `stable_hash`（规范化 SHA-256），不依赖 `Hash` 的随机状态。
 
 ### 简短示例
 
@@ -61,15 +67,19 @@ assert_eq!(frozen.get_path("online").unwrap().as_bool(), Some(true));
 
 ## 外部格式支持 API（默认启用）
 
-`fh_data` 0.2.0 起默认构建包含 JSON / TOML / MessagePack 三类互操作 API（`default = ["formats"]`）；通过 `default-features = false` 可关闭格式与 `serde` 等可选 feature（`tracing` 基础依赖仍保留）。JSON 与 MessagePack 使用自有严格解析/编码实现（未转义字符串、对象键、MessagePack `str`/`bin` 零拷贝引用输入；`*_owned` 直接移动输入缓冲）；TOML 通过 `toml` crate 解析并生成确定性输出。格式代码隔离在 `src/format/`，不进入核心 FhBin/访问/构造热路径，详细设计与实施记录见 [docs/UPGRADE.md](docs/UPGRADE.md)。
+`fh_data` 0.2.0 起默认构建包含 JSON / TOML / MessagePack 三类互操作 API（`default = ["formats"]`）；通过 `default-features = false` 可关闭格式等可选 feature（`tracing`/`getrandom` 基础依赖仍保留）。JSON 与 MessagePack 使用自有严格解析/编码实现（未转义字符串、对象键、MessagePack `str`/`bin` 零拷贝引用输入；`*_owned` 直接移动输入缓冲）；TOML 解析基于 `toml_edit` 最小解析特性（`default-features = false, features = ["parse","unbounded"]`，保留源 span，不引入 `toml`/`serde`），写出为自有确定性实现。格式代码隔离在 `src/format/`，不进入核心 FhBin/访问/构造热路径，详细设计与实施记录见 [docs/UPGRADE.md](docs/UPGRADE.md) 与 [ADR 0004](docs/adr/0004-refactor-0.4.md)。
+
+0.4.0 起格式 feature 与 `serde` 解耦：`json`/`msgpack`/`schema` 无第三方依赖，`toml` 仅依赖 `toml_edit` 解析特性，`formats` 聚合不再传递启用 `serde`。
 
 | Feature | 依赖 | 能力 |
 |---|---|---|
-| 默认（`default = ["formats"]`） | `formats` | 默认构建包含三类格式 API 与 `serde` |
-| `json` | `serde` + `serde_json` | JSON 导入/导出 |
-| `toml` | `serde` + `toml` | TOML 导入/导出 |
-| `msgpack` | `serde` + `rmp-serde` | MessagePack 导入/导出 |
-| `formats` | 以上三者 | 聚合启用 |
+| 默认（`default = ["formats"]`） | `formats` | 默认构建包含三类格式 API（不含 `serde`） |
+| `json` | 无 | JSON 导入/导出 + `*_with_source` |
+| `toml` | `toml_edit`（仅 `parse`/`unbounded`） | TOML 导入/导出 + `*_with_source` |
+| `msgpack` | 无 | MessagePack 导入/导出 |
+| `formats` | `json` + `toml` + `msgpack` | 聚合启用（不隐含 `serde`/`schema`） |
+| `serde` | `serde` | 可选 `Serialize`/`Deserialize` 互操作 |
+| `schema` | 无 | 轻量 schema 描述符与批量校验（默认关闭） |
 
 ```rust
 use fh_data::Doc;
@@ -97,6 +107,8 @@ back.write_msgpack(&mut mp_sink)?;
 
 资源限制：JSON / MessagePack / TOML 提供可选的 `from_*_with_limits(..., DecodeLimits)` 接口（`from_json_with_limits`、`from_json_slice_with_limits`、`from_json_owned_with_limits`、`from_msgpack_with_limits`、`from_msgpack_owned_with_limits`、`from_toml_with_limits`），超限返回 `LimitExceeded`；默认接口不受限且保持原有行为。
 
+源位置映射（0.4.0）：`Doc::from_json_with_source` / `from_json_slice_with_source` / `from_json_owned_with_source`、`Doc::from_toml_with_source` / `from_toml_slice_with_source` / `from_toml_owned_with_source` 返回 `(Doc, SourceMap)`；普通接口不收集 span、无额外分配。二进制格式（FhBin/MessagePack）不提供文本行列，仅以字节偏移/节点路径定位。示例见 [docs/COOKBOOK.md](docs/COOKBOOK.md) 与 `examples/refactor.rs`。
+
 格式映射与限制摘要：
 
 - 所有格式均拒绝对象重复键（`DuplicateKey`），深度 ≤ 128，单文档 ≤ 4 GiB；错误轻量无堆分配（新增 `UnsupportedType`、`UnsupportedValue`、`InvalidKeyType`、`ValueOutOfRange`、`InvalidSyntax`，详见 [docs/ERROR_CODES.md](docs/ERROR_CODES.md)）。
@@ -108,7 +120,7 @@ back.write_msgpack(&mut mp_sink)?;
 
 ## 可选 serde 互操作
 
-启用方式：默认构建随 `formats` 自动启用 `serde`；也可通过 `default-features = false, features = ["serde"]` 单独启用。关闭默认 feature 且不启用格式/serde feature 时仅保留必需的 `tracing` 故障追溯基础依赖。
+启用方式（0.4.0 起与格式 feature 解耦）：`features = ["serde"]` 显式启用（默认构建不包含）；可单独 `default-features = false, features = ["serde"]`，或与格式组合使用（`features = ["formats", "serde"]`）。关闭默认 feature 且不启用格式/serde feature 时仅保留必需的 `tracing`/`getrandom` 故障追溯基础依赖。
 
 - 为 `Doc` / `DocView` / `NodeView` 提供 `Serialize`；为 `Doc<'de>` 提供 `Deserialize`（经 `DocBuilder` 构造，产出 owned 文档；生命周期绑定输入）。
 - 支持标量根、空容器、深层嵌套（受深度 128 限制）、转义键与对象顺序保持。
@@ -141,7 +153,7 @@ with_trace_context(ctx, || {
 - FhBin 为单一确定格式，当前仅支持 `version = 2`；已移除的 version 1 及未来未知版本返回 `UnsupportedVersion`，不做跨版本兼容解析，也不承诺与外部二进制格式兼容。
 - 不提供内存池/Arena API、节点级引用共享与 SIMD 加速（纯安全标量实现）。
 - 不提供 YAML、Lua 绑定、HTTP/WebSocket 或具体业务协议；JSON / TOML / MessagePack 支持为默认启用的格式适配 API（见 [docs/UPGRADE.md](docs/UPGRADE.md)），其他文本文档格式不提供。
-- 库不跟踪 `Cargo.lock`（由消费方 FH workspace 锁定传递依赖）；无 schema 配置由 FH `fh_spec` 承担。
+- 库不跟踪 `Cargo.lock`（由消费方 FH workspace 锁定传递依赖）；0.4.0 提供可选领域中立 `schema` 校验原语，但 FH 配置语义/策略仍由 `fh_spec` 承担。
 - 扁平前序布局下数组随机下标访问为 O(i)（不承诺大数组 O(1)）；访问热路径零分配、不 panic（越界/类型不符返回 `None` 或约定默认值）。
 
 ## 性能
@@ -169,16 +181,19 @@ FhBin v2 将载荷明显压缩：MessagePack 其余语料载荷比中位 **1.004
 
 ```bash
 cargo build
-cargo test                                   # 默认构建（核心 + formats + serde 互操作全部测试）
-cargo test --no-default-features             # 关闭格式/serde 可选 feature（仅保留 tracing 基础依赖）
+cargo test                                   # 默认构建（核心 + formats，不含 serde；schema 默认关闭）
+cargo test --no-default-features             # 关闭格式/serde/schema 可选 feature（仅保留 tracing/getrandom 基础依赖）
 cargo test --no-default-features --features serde   # 仅 serde
-cargo test --no-default-features --features json    # 单独格式 feature（toml / msgpack 同理）
-cargo test --no-default-features --features formats # 仅格式聚合（不含默认以外的额外 feature）
-cargo test --all-features                    # 全 feature 组合
+cargo test --no-default-features --features json    # 单独格式 feature（toml / msgpack 同理，均不再传递启用 serde）
+cargo test --no-default-features --features schema  # 仅轻量 schema 校验（零第三方依赖）
+cargo test --no-default-features --features formats # 格式聚合（不含 serde/schema）
+cargo test --no-default-features --features formats,serde # 格式 + serde
+cargo test --all-features                    # 全 feature 组合（含 schema）
 cargo clippy --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
-cargo bench                                  # 核心 FhBin/访问/构造基准 + MessagePack 对照 + 格式基准
+cargo bench                                  # 核心 FhBin/访问/构造基准 + MessagePack 对照 + 格式基准 + 重构能力基准
 cargo bench --bench formats_bench            # 仅运行 JSON / TOML / MessagePack 格式基准
+cargo bench --bench refactor_bench           # 仅运行 SourceMap/diff-patch/稳定哈希/流式遍历基准
 python3 bench/tracing_overhead.py            # 无 subscriber tracing 开销与分配门禁（3-run median）
 cargo run --example basic                    # 端到端 API 示例
 python3 bench/run_eidata_compare_median.py 3 # 3 次完整 EiData 对标中位数
@@ -188,7 +203,7 @@ python3 bench/check_regression.py            # 基准回归门禁（--skip-eidat
 
 CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建、文档构建、Rust 1.85 MSRV（库目标）检查、feature 矩阵测试与已提交制品门禁；`.github/workflows/bench.yml` 在自托管 benchmark runner 上运行真实基准门禁；`.github/workflows/nightly.yml` 运行 Miri（核心测试 + `format_matrix` 跨格式一致性测试）与 `cargo-fuzz`（`fuzz/` 含 `fhbin_decode` 与 `format_json`/`format_toml`/`format_msgpack` 目标及种子语料）。
 
-测试覆盖 AC-01～AC-12（核心库与格式支持 API）：FhBin 往返与确定性、畸形/截断/位翻转输入、零拷贝与分配预算、访问/路径/索引、编辑原子性与不变量、构造器/借出式写入/缓冲复用、比较/哈希/数值边界、深层与大规模、serde 往返、UTF-8 惰性语义；另含 JSON/TOML/MessagePack conformance 用例、随机文档属性/差分测试、格式分配与 writer 失败路径、TOML 词法深度扫描、错误位置/Display 契约、资源限制、doctests/compile-fail 契约与并发读测试。
+测试覆盖 AC-01～AC-14（核心库、格式支持 API 与 0.4.0 重构底座）：FhBin 往返与确定性、畸形/截断/位翻转输入、零拷贝与分配预算、访问/路径/索引、编辑原子性与不变量、构造器/借出式写入/缓冲复用、比较/哈希/数值边界、深层与大规模、serde 往返、UTF-8 惰性语义；另含 JSON/TOML/MessagePack conformance 用例、随机文档属性/差分测试、格式分配与 writer 失败路径、TOML 词法深度扫描、错误位置/Display 契约、资源限制、doctests/compile-fail 契约与并发读测试。
 
 ## 文档
 
@@ -200,10 +215,12 @@ CI（`.github/workflows/ci.yml`）执行 fmt、clippy、examples 构建、文档
 - [docs/OPTIMIZATION_PLAN.md](docs/OPTIMIZATION_PLAN.md)：优化改进方案与三轮实施结果（含 FhBin v2、DecodeLimits、API/工程升级）
 - [docs/ERROR_CODES.md](docs/ERROR_CODES.md)：错误码、位置/辅助字段约定与触发场景
 - [docs/API_STABILITY.md](docs/API_STABILITY.md)：公共 API 快照锁定（`api/fh_data.api`）与版本冻结策略
-- [docs/adr/README.md](docs/adr/README.md)：架构决策记录索引（[FhBin v2 唯一格式](docs/adr/0001-fhbin-v2-format.md)、[DecodeLimits](docs/adr/0002-decode-limits.md)）
-- [docs/COOKBOOK.md](docs/COOKBOOK.md)：场景化使用指南（零拷贝、构造/复用、编辑、宽对象索引、资源限制、v2 迁移）
-- [`examples/basic.rs`](examples/basic.rs)：端到端构造、编解码、访问与编辑示例
-- `bench/results/latest.json` / `bench/results/latest_no_default.json` / `bench/results/baseline.json`：完整原始指标、环境快照与基线（含 MessagePack 对照逐语料结果；`latest_no_default.json` 为 `--no-default-features` 核心对照）；`bench/results/formats_latest.json` 为格式适配基准；`bench/results/eidata_compare_baseline.json` 为升级前 v0.1.0 EiData 对标基线，`bench/results/eidata_compare.json` 为当前 3-run median 结果
+- [docs/CANONICAL.md](docs/CANONICAL.md)：规范化内容形式与稳定摘要规范（`fh_data.canonical.v1`）与测试向量
+- [docs/REFACTOR_REPORT.md](docs/REFACTOR_REPORT.md)：0.4.0 重构实施、验收证据、基准与阻塞项
+- [docs/adr/README.md](docs/adr/README.md)：架构决策记录索引（[FhBin v2 唯一格式](docs/adr/0001-fhbin-v2-format.md)、[DecodeLimits](docs/adr/0002-decode-limits.md)、[tracing 基线](docs/adr/0003-tracing-baseline.md)、[0.4.0 重构](docs/adr/0004-refactor-0.4.md)）
+- [docs/COOKBOOK.md](docs/COOKBOOK.md)：场景化使用指南（零拷贝、构造/复用、编辑、宽对象索引、资源限制、v2 迁移、SourceMap/诊断、merge/diff/patch、稳定摘要、schema、流式访问）
+- [`examples/basic.rs`](examples/basic.rs)、[`examples/refactor.rs`](examples/refactor.rs)：端到端核心与 0.4.0 重构 API 示例
+- `bench/results/latest.json` / `bench/results/latest_no_default.json` / `bench/results/baseline.json`：完整原始指标、环境快照与基线（含 MessagePack 对照逐语料结果；`latest_no_default.json` 为 `--no-default-features` 核心对照）；`bench/results/formats_latest.json` 为格式适配基准；`bench/results/refactor_latest.json`（基线 `refactor_baseline.json`）为 0.4.0 重构能力基准；`bench/results/eidata_compare_baseline.json` 为升级前 v0.1.0 EiData 对标基线，`bench/results/eidata_compare.json` 为当前 3-run median 结果
 - `bench/run_bench_gate.sh`、`bench/run_eidata_compare_median.py`、`bench/check_regression.py`：真实基准门禁、多次中位数汇总与回归检查脚本
-- `CHANGELOG.md`：版本变更记录（0.2.0 格式支持与 FhBin v2；0.3.0 统一 tracing 基线）
+- `CHANGELOG.md`：版本变更记录（0.2.0 格式支持与 FhBin v2；0.3.0 统一 tracing 基线；0.4.0 诊断/合并/diff/摘要/schema/流式重构）
 - [CONTRIBUTING.md](CONTRIBUTING.md)：贡献指南与 8 库统一 tracing 基线、约束与发布节奏

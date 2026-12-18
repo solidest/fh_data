@@ -51,19 +51,8 @@ fn sample_doc() -> Doc<'static> {
 
 #[test]
 fn format_feature_dependencies() {
-    // PRD FR-09 (3): each format feature activates the generic `serde` feature.
-    #[cfg(feature = "json")]
-    const {
-        assert!(cfg!(feature = "serde"));
-    }
-    #[cfg(feature = "toml")]
-    const {
-        assert!(cfg!(feature = "serde"));
-    }
-    #[cfg(feature = "msgpack")]
-    const {
-        assert!(cfg!(feature = "serde"));
-    }
+    // DATA-R07: format features are independent from the optional `serde`
+    // interop feature and do not implicitly enable it.
     #[cfg(feature = "formats")]
     const {
         assert!(cfg!(feature = "json"));

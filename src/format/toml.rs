@@ -5,6 +5,7 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::fhbin::DecodeLimits;
 use crate::node::ValueTag;
 use crate::num::write_f64;
+use crate::source::{SourceMap, SourceMapBuilder};
 use core::fmt::Write as _;
 
 impl Doc<'static> {
@@ -37,42 +38,88 @@ impl Doc<'static> {
     /// ```
     pub fn from_toml_with_limits(src: &str, limits: DecodeLimits) -> Result<Doc<'static>> {
         let _span = crate::trace::span_from_toml();
-        let res = (|| {
-            check_input_len(src.len())?;
-            let max_depth = check_toml_depth(src)?;
-            if max_depth > DEEP_PARSE_THRESHOLD {
-                // The `toml` crate's recursive parser/deserializer uses large stack
-                // frames for deeply nested inline tables; run deep documents on a
-                // dedicated large stack so callers with small thread stacks are safe.
-                std::thread::scope(|scope| {
-                    let handle = std::thread::Builder::new()
-                        .stack_size(16 * 1024 * 1024)
-                        .spawn_scoped(scope, move || parse_toml_owned(src, limits))
-                        .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?;
-                    handle
-                        .join()
-                        .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?
-                })
-            } else {
-                parse_toml_owned(src, limits)
-            }
-        })();
+        let res = from_toml_impl::<false>(src, limits).map(|(doc, _)| doc);
         crate::trace::record_result("from_toml", "toml", Some(src.len()), &res);
         res
+    }
+
+    /// Parses TOML text and returns a source map keyed by document node id.
+    pub fn from_toml_with_source(src: &str) -> Result<(Doc<'static>, SourceMap)> {
+        let _span = crate::trace::span_from_toml();
+        let res = from_toml_impl::<true>(src, DecodeLimits::unlimited())
+            .map(|(doc, map)| (doc, map.unwrap_or_default()));
+        crate::trace::record_result("from_toml", "toml", Some(src.len()), &res);
+        res
+    }
+
+    /// Parses UTF-8 TOML bytes and returns a source map.
+    pub fn from_toml_slice_with_source(src: &[u8]) -> Result<(Doc<'static>, SourceMap)> {
+        let _span = crate::trace::span_from_toml();
+        let res = match core::str::from_utf8(src) {
+            Ok(s) => from_toml_impl::<true>(s, DecodeLimits::unlimited())
+                .map(|(doc, map)| (doc, map.unwrap_or_default())),
+            Err(e) => Err(Error::new(ErrorCode::InvalidUtf8, e.valid_up_to() as u32)),
+        };
+        crate::trace::record_result("from_toml", "toml", Some(src.len()), &res);
+        res
+    }
+
+    /// Parses owned TOML text and returns a source map.
+    pub fn from_toml_owned_with_source(src: String) -> Result<(Doc<'static>, SourceMap)> {
+        Self::from_toml_with_source(src.as_str())
     }
 }
 
 /// Nesting depth above which TOML parsing runs on a dedicated large stack.
 const DEEP_PARSE_THRESHOLD: usize = 16;
 
-fn parse_toml_owned(src: &str, limits: DecodeLimits) -> Result<Doc<'static>> {
-    let value: toml::Value = toml::from_str(src).map_err(map_toml_error)?;
+fn from_toml_impl<const TRACK: bool>(
+    src: &str,
+    limits: DecodeLimits,
+) -> Result<(Doc<'static>, Option<SourceMap>)> {
+    check_input_len(src.len())?;
+    let max_depth = check_toml_depth(src)?;
+    if max_depth > DEEP_PARSE_THRESHOLD {
+        std::thread::scope(|scope| {
+            let handle = std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, move || parse_toml_owned::<TRACK>(src, limits))
+                .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?;
+            handle
+                .join()
+                .map_err(|_| Error::simple(ErrorCode::InvalidOperation))?
+        })
+    } else {
+        parse_toml_owned::<TRACK>(src, limits)
+    }
+}
+
+fn parse_toml_owned<const TRACK: bool>(
+    src: &str,
+    limits: DecodeLimits,
+) -> Result<(Doc<'static>, Option<SourceMap>)> {
+    let document = toml_edit::ImDocument::parse(src).map_err(map_toml_error)?;
     let mut builder = DocBuilder::new();
-    convert_toml_value(&value, &mut builder, 0, limits, !limits.is_unlimited())?;
-    check_toml_limits(&builder, limits, false)?;
+    let mut map = if TRACK {
+        Some(SourceMapBuilder::new(src))
+    } else {
+        None
+    };
+    let limited = !limits.is_unlimited();
+    convert_toml_table(
+        document.as_table(),
+        &mut builder,
+        0,
+        limits,
+        limited,
+        Some(0..src.len()),
+        &mut map,
+        TRACK,
+    )?;
+    check_toml_limits(&builder, limits, limited)?;
     let doc = builder.finish()?;
     validate_unique(&doc)?;
-    Ok(doc)
+    Ok((doc, map.map(SourceMapBuilder::finish)))
 }
 
 #[inline]
@@ -423,7 +470,7 @@ fn check_toml_depth(src: &str) -> Result<usize> {
     Ok(max_depth)
 }
 
-fn map_toml_error(e: toml::de::Error) -> Error {
+fn map_toml_error(e: toml_edit::TomlError) -> Error {
     let msg = e.message();
     let code = if msg.contains("duplicate key") || msg.contains("duplicate table") {
         ErrorCode::DuplicateKey
@@ -438,47 +485,154 @@ fn map_toml_error(e: toml::de::Error) -> Error {
     Error::new(code, pos)
 }
 
-fn convert_toml_value(
-    value: &toml::Value,
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn record_toml_span(
+    map: &mut Option<SourceMapBuilder>,
+    track: bool,
+    node_id: u32,
+    span: Option<core::ops::Range<usize>>,
+    fallback: Option<core::ops::Range<usize>>,
+) {
+    if track {
+        if let Some(map) = map.as_mut() {
+            if let Some(range) = span.or(fallback) {
+                map.record(node_id, range.start, range.end);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_toml_table(
+    table: &toml_edit::Table,
     builder: &mut DocBuilder<'static>,
     depth: usize,
     limits: DecodeLimits,
     limited: bool,
+    span: Option<core::ops::Range<usize>>,
+    map: &mut Option<SourceMapBuilder>,
+    track: bool,
 ) -> Result<()> {
+    if depth >= 128 {
+        return Err(Error::simple(ErrorCode::DepthLimit));
+    }
+    let node_id = builder.nodes.len() as u32;
+    builder.begin_object()?;
+    check_toml_limits(builder, limits, limited)?;
+    for (key, item) in table.iter() {
+        builder.key(key.as_bytes())?;
+        check_toml_limits(builder, limits, limited)?;
+        convert_toml_item(item, builder, depth + 1, limits, limited, map, track)?;
+    }
+    builder.end_object()?;
+    record_toml_span(map, track, node_id, table.span().or(span.clone()), span);
+    check_toml_limits(builder, limits, limited)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_toml_item(
+    item: &toml_edit::Item,
+    builder: &mut DocBuilder<'static>,
+    depth: usize,
+    limits: DecodeLimits,
+    limited: bool,
+    map: &mut Option<SourceMapBuilder>,
+    track: bool,
+) -> Result<()> {
+    let item_span = item.span();
+    match item {
+        toml_edit::Item::None => Ok(()),
+        toml_edit::Item::Value(v) => {
+            convert_toml_value(v, builder, depth, limits, limited, map, track)
+        }
+        toml_edit::Item::Table(t) => convert_toml_table(
+            t,
+            builder,
+            depth,
+            limits,
+            limited,
+            item_span.or_else(|| t.span()),
+            map,
+            track,
+        ),
+        toml_edit::Item::ArrayOfTables(aot) => {
+            if depth >= 128 {
+                return Err(Error::simple(ErrorCode::DepthLimit));
+            }
+            let node_id = builder.nodes.len() as u32;
+            builder.begin_array()?;
+            check_toml_limits(builder, limits, limited)?;
+            for table in aot.iter() {
+                convert_toml_table(
+                    table,
+                    builder,
+                    depth + 1,
+                    limits,
+                    limited,
+                    table.span().or(item_span.clone()),
+                    map,
+                    track,
+                )?;
+            }
+            builder.end_array()?;
+            record_toml_span(map, track, node_id, aot.span().or(item_span), None);
+            check_toml_limits(builder, limits, limited)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_toml_value(
+    value: &toml_edit::Value,
+    builder: &mut DocBuilder<'static>,
+    depth: usize,
+    limits: DecodeLimits,
+    limited: bool,
+    map: &mut Option<SourceMapBuilder>,
+    track: bool,
+) -> Result<()> {
+    let node_id = builder.nodes.len() as u32;
+    let span = value.span();
     match value {
-        toml::Value::String(s) => builder.str(s)?,
-        toml::Value::Integer(v) => builder.int(*v)?,
-        toml::Value::Float(v) => builder.dec(*v)?,
-        toml::Value::Boolean(v) => builder.bool(*v)?,
-        toml::Value::Datetime(dt) => {
-            let text = dt.to_string();
+        toml_edit::Value::String(s) => builder.str(s.value())?,
+        toml_edit::Value::Integer(v) => builder.int(*v.value())?,
+        toml_edit::Value::Float(v) => builder.dec(*v.value())?,
+        toml_edit::Value::Boolean(v) => builder.bool(*v.value())?,
+        toml_edit::Value::Datetime(dt) => {
+            let text = dt.value().to_string();
             builder.str(&text)?;
         }
-        toml::Value::Array(arr) => {
+        toml_edit::Value::Array(arr) => {
             if depth >= 128 {
                 return Err(Error::simple(ErrorCode::DepthLimit));
             }
             builder.begin_array()?;
             check_toml_limits(builder, limits, limited)?;
-            for item in arr {
-                convert_toml_value(item, builder, depth + 1, limits, limited)?;
+            for item in arr.iter() {
+                convert_toml_value(item, builder, depth + 1, limits, limited, map, track)?;
             }
             builder.end_array()?;
+            record_toml_span(map, track, node_id, arr.span().or(span.clone()), span);
+            return check_toml_limits(builder, limits, limited);
         }
-        toml::Value::Table(table) => {
+        toml_edit::Value::InlineTable(inline) => {
             if depth >= 128 {
                 return Err(Error::simple(ErrorCode::DepthLimit));
             }
             builder.begin_object()?;
             check_toml_limits(builder, limits, limited)?;
-            for (key, child) in table.iter() {
+            for (key, child) in inline.iter() {
                 builder.key(key.as_bytes())?;
                 check_toml_limits(builder, limits, limited)?;
-                convert_toml_value(child, builder, depth + 1, limits, limited)?;
+                convert_toml_value(child, builder, depth + 1, limits, limited, map, track)?;
             }
             builder.end_object()?;
+            record_toml_span(map, track, node_id, inline.span().or(span.clone()), span);
+            return check_toml_limits(builder, limits, limited);
         }
     }
+    record_toml_span(map, track, node_id, span, None);
     check_toml_limits(builder, limits, limited)
 }
 

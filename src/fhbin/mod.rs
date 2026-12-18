@@ -24,6 +24,11 @@ pub struct DecodeLimits {
 }
 
 impl DecodeLimits {
+    /// Builds decode limits matching a previously measured document.
+    pub fn from_memory_usage(usage: &crate::DocMemory) -> Self {
+        usage.to_decode_limits()
+    }
+
     /// No limits (same behavior as [`decode`]).
     pub const fn unlimited() -> Self {
         DecodeLimits {

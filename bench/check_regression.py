@@ -18,6 +18,10 @@ Checks:
 5. Tracing overhead artifact (bench/results/tracing_overhead.json): no-subscriber
    hot-path overhead must be <= 1% for every metric and allocation counts/bytes
    must not exceed the pre-tracing baseline revision.
+6. Refactor benchmark artifact (bench/results/refactor_latest.json): SourceMap
+   completeness/bounded memory/overhead, zero-allocation streaming traversal and
+   streaming canonical hashing, deterministic diff/patch roundtrip, and throughput
+   against bench/results/refactor_baseline.json (max 35% regression).
 
 Exit status is non-zero if any check fails.
 """
@@ -34,6 +38,12 @@ EIDATA_BASELINE = ROOT / "bench/results/eidata_compare_baseline.json"
 FORMATS_CURRENT = ROOT / "bench/results/formats_latest.json"
 FORMATS_BASELINE = ROOT / "bench/results/formats_baseline.json"
 TRACING_OVERHEAD = ROOT / "bench/results/tracing_overhead.json"
+REFACTOR_CURRENT = ROOT / "bench/results/refactor_latest.json"
+REFACTOR_BASELINE = ROOT / "bench/results/refactor_baseline.json"
+REFACTOR_MIN_THROUGHPUT_FRACTION = 0.65
+REFACTOR_MAX_SOURCE_OVERHEAD_RATIO = 6.0
+REFACTOR_MAX_MAP_MEMORY_BYTES_PER_NODE = 64
+REFACTOR_MAX_MAP_MEMORY_SOURCE_MULTIPLE = 4.0
 TOLERANCE = 0.08
 FORMAT_MIN_THROUGHPUT_FRACTION = 0.70
 FORMAT_ALLOC_SLACK = 2
@@ -228,6 +238,132 @@ def print_format_summary(current: dict, baseline: dict) -> None:
                 pass
 
 
+def check_refactor(current: dict, baseline: dict, failures: list[str]) -> None:
+    if current.get("pass") is not True:
+        failures.append("refactor gate: report pass=false")
+    sm = current.get("source_map", {})
+    if sm.get("complete") is not True:
+        failures.append("refactor gate: SourceMap coverage incomplete")
+    for fmt in ("json", "toml"):
+        entry = sm.get(fmt, {})
+        nodes = entry.get("node_count", 0)
+        spans = entry.get("spans", 0)
+        src_bytes = entry.get("source_bytes", 0)
+        map_bytes = entry.get("map_memory_bytes", 0)
+        ratio = entry.get("overhead_ratio", 0)
+        if nodes <= 0 or spans != nodes:
+            failures.append(
+                f"refactor gate: SourceMap {fmt} spans {spans} != nodes {nodes}"
+            )
+        if not isinstance(ratio, (int, float)) or ratio > REFACTOR_MAX_SOURCE_OVERHEAD_RATIO:
+            failures.append(
+                f"refactor gate: SourceMap {fmt} parse overhead ratio {ratio} "
+                f"> {REFACTOR_MAX_SOURCE_OVERHEAD_RATIO}"
+            )
+        if nodes > 0 and (
+            not isinstance(map_bytes, (int, float))
+            or map_bytes > nodes * REFACTOR_MAX_MAP_MEMORY_BYTES_PER_NODE
+        ):
+            failures.append(
+                f"refactor gate: SourceMap {fmt} memory {map_bytes}B exceeds "
+                f"{REFACTOR_MAX_MAP_MEMORY_BYTES_PER_NODE}B/node"
+            )
+        if src_bytes > 0 and (
+            not isinstance(map_bytes, (int, float))
+            or map_bytes > src_bytes * REFACTOR_MAX_MAP_MEMORY_SOURCE_MULTIPLE
+        ):
+            failures.append(
+                f"refactor gate: SourceMap {fmt} memory {map_bytes}B exceeds "
+                f"{REFACTOR_MAX_MAP_MEMORY_SOURCE_MULTIPLE}x source bytes"
+            )
+
+    dp = current.get("diff_patch", {})
+    if dp.get("roundtrip_equal") is not True:
+        failures.append("refactor gate: diff/patch roundtrip mismatch")
+    hs = current.get("stable_hash_streaming", {})
+    if (
+        hs.get("digest_matches_one_shot") is not True
+        or hs.get("stream_allocations") != 0
+        or hs.get("stream_allocated_bytes") != 0
+        or hs.get("one_shot_allocations", 0) < 1
+    ):
+        failures.append(
+            "refactor gate: streaming hash must allocate 0 bytes and match one-shot"
+        )
+    sa = current.get("streaming_access", {})
+    if (
+        sa.get("walk_allocations") != 0
+        or sa.get("walk_allocated_bytes") != 0
+        or sa.get("cursor_allocations") != 0
+        or sa.get("memory_usage_allocations") != 0
+    ):
+        failures.append("refactor gate: streaming traversal/memory accounting allocated")
+    if sa.get("node_count", 0) < 100_000 or sa.get("cursor_enters") != sa.get("node_count"):
+        failures.append("refactor gate: 100k-node traversal incomplete")
+    mem = sa.get("memory_usage", {})
+    limits = sa.get("decode_limits", {})
+    if (
+        mem.get("node_storage_bytes") != mem.get("node_count", 0) * 16
+        or mem.get("total_bytes")
+        != mem.get("node_storage_bytes", 0)
+        + mem.get("key_table_bytes", 0)
+        + mem.get("primary_bytes", 0)
+        + mem.get("aux_bytes", 0)
+        or limits.get("max_nodes") != mem.get("node_count")
+    ):
+        failures.append("refactor gate: memory accounting/DecodeLimits mapping inconsistent")
+
+    for path, current_field in [
+        ("diff_patch", "diff_entries_per_sec"),
+        ("diff_patch", "patch_docs_per_sec"),
+        ("stable_hash_streaming", "throughput_gb_s"),
+        ("streaming_access", "walk_nodes_per_sec"),
+    ]:
+        cur_v = current.get(path, {}).get(current_field)
+        base_v = baseline.get(path, {}).get(current_field)
+        if isinstance(cur_v, (int, float)) and isinstance(base_v, (int, float)) and base_v > 0:
+            if cur_v < base_v * REFACTOR_MIN_THROUGHPUT_FRACTION:
+                failures.append(
+                    f"refactor gate: {path}.{current_field} regressed "
+                    f"{base_v:.3f} -> {cur_v:.3f} (limit "
+                    f"{base_v * REFACTOR_MIN_THROUGHPUT_FRACTION:.3f})"
+                )
+
+
+def print_refactor_summary(data: dict) -> None:
+    sm = data.get("source_map", {})
+    dp = data.get("diff_patch", {})
+    hs = data.get("stable_hash_streaming", {})
+    sa = data.get("streaming_access", {})
+    print("Refactor benchmark summary:")
+    for fmt in ("json", "toml"):
+        e = sm.get(fmt, {})
+        print(
+            f"  source_map/{fmt}: nodes={e.get('node_count')} "
+            f"overhead=x{e.get('overhead_ratio')} "
+            f"map_bytes={e.get('map_memory_bytes')} "
+            f"({e.get('map_memory_bytes', 0) / max(e.get('source_bytes', 1), 1):.2f}x source)"
+        )
+    print(
+        f"  diff/patch: entries={dp.get('diff_entries')} "
+        f"diff={dp.get('diff_entries_per_sec')}/s patch={dp.get('patch_docs_per_sec')} docs/s "
+        f"roundtrip={dp.get('roundtrip_equal')}"
+    )
+    print(
+        f"  stable_hash: {hs.get('throughput_gb_s')} GB/s "
+        f"stream_alloc={hs.get('stream_allocations')} "
+        f"one_shot_alloc={hs.get('one_shot_allocations')} "
+        f"match={hs.get('digest_matches_one_shot')}"
+    )
+    print(
+        f"  streaming: {sa.get('node_count')} nodes "
+        f"walk={sa.get('walk_nodes_per_sec')} nodes/s "
+        f"walk_alloc={sa.get('walk_allocations')} "
+        f"cursor_alloc={sa.get('cursor_allocations')} "
+        f"memory_alloc={sa.get('memory_usage_allocations')}"
+    )
+
+
 def check_tracing_overhead(data: dict, failures: list[str]) -> None:
     required = [
         "decode_typical",
@@ -328,6 +464,17 @@ def main() -> int:
         tov = load(TRACING_OVERHEAD)
         check_tracing_overhead(tov, failures)
         print_tracing_summary(tov)
+    if not REFACTOR_CURRENT.exists():
+        failures.append(
+            f"refactor gate: missing {REFACTOR_CURRENT}; run `cargo bench --bench refactor_bench` first."
+        )
+    elif not REFACTOR_BASELINE.exists():
+        failures.append(f"refactor gate: missing baseline {REFACTOR_BASELINE}.")
+    else:
+        rcur = load(REFACTOR_CURRENT)
+        rbase = load(REFACTOR_BASELINE)
+        check_refactor(rcur, rbase, failures)
+        print_refactor_summary(rcur)
     if failures:
         print("REGRESSION CHECK FAILED:")
         for f in failures:

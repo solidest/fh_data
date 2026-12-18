@@ -2,6 +2,86 @@
 
 All notable changes to `fh_data` are documented here.
 
+## 0.4.0 — 2026-12-18
+
+### Added
+
+- **Text source maps**: `SourceMap`/`SourceSpan`/`LineCol` with sparser
+  per-node spans, line-start and UTF-8 continuation tables; `Doc::from_json_with_source`,
+  `from_json_slice_with_source`, `from_json_owned_with_source`,
+  `from_toml_with_source`, `from_toml_slice_with_source`,
+  `from_toml_owned_with_source`; lookups by node/JSON Pointer/dot path and
+  byte offset; `SourceMap::memory_bytes`. Normal parse paths allocate nothing
+  extra (`TRACK=false` monomorphization).
+- **Structured diagnostics**: zero-allocation `Diagnostic` (`ErrorDetail`),
+  fixed-capacity `PathStack`/`PathSegment`, `Doc::path_of`,
+  `Doc::diagnose_error`; RFC 6901 pointer writing and allocation-free Display;
+  `Error` remains lightweight `Copy`.
+- **Shared `TraceContext` helpers**: 25-byte LE `encode`/`decode`, `LEN`,
+  `from_raw`, `is_sampled`, hex field helpers (`trace_id_hex`, `span_id_hex`,
+  `format_trace_id`, `format_span_id`), random ID helpers, `random_root`,
+  `child`; layout matches `fh_rpc` PREAMBLE; `with_trace_context` kept
+  compatible.
+- **Merge / origins / diff / patch**: `merge`, `merge_with_origin`,
+  `merge_with_strategy`, `merge_with_policy`, `MergeInput`, `Origin`,
+  `OriginMap`, `Conflict`, `MergeStrategy`, `MergePolicy`, `ConflictAction`,
+  `MergeResult`; deterministic semantic `diff` (`Diff`, `DiffEntry`, `DiffKind`,
+  `to_bytes`), validated `Patch`/`PatchOp`, `apply_patch`, `Doc::diff`.
+- **Canonical encoding and streaming digest**: `CANONICAL_PREFIX`
+  (`fh_data.canonical.v1\0`), `CanonicalSink`, `write_canonical`,
+  `write_canonical_node`, `canonical_bytes`, pure-Rust `Sha256`,
+  `StableHasher`, `stable_hash`, `Doc::{canonical_bytes, stable_hash}`;
+  specification and vectors in `docs/CANONICAL.md`.
+- **Optional lightweight schema (`feature = "schema"`, zero third-party deps)**:
+  `Schema`, `SchemaKind`, `validate_schema`, `JsonSchemaMapping`,
+  `Schema::{validate, apply_defaults, to_json_schema}`; batch validation
+  collects multiple `Diagnostic`s with path/source-map/type/code; feature off
+  adds no code/dependencies.
+- **Streaming access and memory accounting**: zero-allocation `DocCursor`
+  (Enter/Leave, paths, skip children), `DocVisitor`/`walk_doc`/`walk_view`,
+  `DocMemory`, `Doc::{memory_usage, logical_size}`,
+  `DocView::{memory_usage, logical_size}`, `DocMemory::to_decode_limits` and
+  `DecodeLimits::from_memory_usage`.
+- **Benchmarks and docs**: `benches/refactor_bench.rs` /
+  `bench/results/refactor_latest.json` (+ baseline) and refactor gate in
+  `bench/check_regression.py`; `docs/REFACTOR_REPORT.md`, `docs/CANONICAL.md`,
+  `docs/adr/0004-refactor-0.4.md`, `examples/refactor.rs`, expanded
+  `docs/COOKBOOK.md`; new tests `refactor_source_diag`, `refactor_merge_diff`,
+  `refactor_canonical`, `refactor_stream`, `refactor_alloc`, `trace_context`,
+  and `schema` (feature-gated).
+
+### Changed
+
+- **Feature decoupling (DATA-R07)**: `formats` (`json`/`toml`/`msgpack`) no
+  longer implicitly enables `serde`; `json` and `msgpack` have no third-party
+  dependencies, `toml` uses `toml_edit` with only `parse`/`unbounded` features
+  (no `serde`/`toml`), and `serde` is explicitly opt-in. Optional library
+  dependencies are now only `serde` and `toml_edit`. Dependency closure for
+  `formats` drops from 38 to 20 graph lines; probe binary 629,456 B → 611,568 B
+  (~-2.8%). Format APIs/signatures and FhBin v2 bytes are unchanged.
+- TOML parser migrated from `toml` 0.8 to `toml_edit` 0.22 `ImDocument` while
+  preserving strict mapping/error behavior and adding source spans; format
+  benchmark artifacts regenerated with 0.4.0 and gate passes.
+- `docs/PRD.md` v2.5 (`FR-11`/`AC-14`), `docs/DESIGN.md` v1.5 (§5.3),
+  `docs/UPGRADE.md`, `docs/ERROR_CODES.md`, `docs/API_STABILITY.md`,
+  `docs/adr/README.md`, README and API snapshot updated for 0.4.0.
+
+### Performance
+
+- New refactor benchmark (Apple M5 Max, release single-thread, 7 samples
+  median): 100,001-node streaming walk 134.1 M nodes/s with 0 allocations;
+  streaming canonical SHA-256 0.324 GB/s with 0 allocations (one-shot buffer
+  path 2 allocs); diff 84,026 entries/s / patch 4,104 docs/s for a 9,001-node
+  doc; SourceMap JSON/TOML parse overhead ×2.14 / ×1.10 with complete spans.
+  Existing core/MessagePack/format/tracing gates all pass unchanged.
+
+### Notes
+
+- DATA-R03 cross-repository de-duplication of `TraceContext` in `fh_rpc` is
+  pending the parallel RPC-R02 change; DATA-R10 FH workspace integration is
+  blocked in this environment (no `fh`/`fh_spec`/`fh_dev`/`fh_review`/`fh_fault`
+  checkout). Evidence recorded in `docs/REFACTOR_REPORT.md`.
+
 ## 0.3.0 — 2026-12-18
 
 ### Added
@@ -12,7 +92,8 @@ All notable changes to `fh_data` are documented here.
 - CI job `aarch64-linux` running the core/full test suites and clippy on
   little-endian aarch64 Linux (C-05 / UP-06 environment matrix).
 - `tests/format_matrix.rs` asserts each of `json` / `toml` / `msgpack`
-  activates the `serde` feature per PRD FR-09 (3).
+  activates the `serde` feature per PRD FR-09 (3). (Superseded in 0.4.0:
+  formats no longer imply `serde`.)
 
 - cargo-fuzz targets `format_json`, `format_toml`, `format_msgpack` with seed
   corpora; nightly workflow builds and runs all six fuzz targets and runs the

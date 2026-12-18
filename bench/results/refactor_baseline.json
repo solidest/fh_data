@@ -1,0 +1,77 @@
+{
+  "diff_patch": {
+    "diff_allocations": 11151,
+    "diff_entries": 215,
+    "diff_entries_per_sec": 84025.679,
+    "diff_ns": 2558741.6,
+    "nodes": 9001,
+    "patch_docs_per_sec": 4103.685,
+    "patch_ns": 243683.4,
+    "roundtrip_equal": true
+  },
+  "environment": {
+    "arch": "aarch64",
+    "cpu": "Apple M5 Max",
+    "fh_data_version": "0.4.0",
+    "os": "macos",
+    "profile": "bench/release: lto=thin, codegen-units=1, single-threaded",
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "pass": true,
+  "source_map": {
+    "complete": true,
+    "json": {
+      "map_memory_bytes": 287752,
+      "node_count": 13503,
+      "overhead_ratio": 2.141,
+      "plain_parse_ns": 198888.667,
+      "source_bytes": 156897,
+      "spans": 13503,
+      "with_source_parse_ns": 425875.0
+    },
+    "toml": {
+      "map_memory_bytes": 247336,
+      "node_count": 8402,
+      "overhead_ratio": 1.098,
+      "plain_parse_ns": 1829104.5,
+      "source_bytes": 107267,
+      "spans": 8402,
+      "with_source_parse_ns": 2008166.5
+    }
+  },
+  "stable_hash_streaming": {
+    "canonical_bytes": 900026,
+    "digest_matches_one_shot": true,
+    "node_count": 100001,
+    "one_shot_allocated_bytes": 2400120,
+    "one_shot_allocations": 2,
+    "stream_allocated_bytes": 0,
+    "stream_allocations": 0,
+    "throughput_gb_s": 0.324,
+    "write_doc_ns": 2776764.0
+  },
+  "streaming_access": {
+    "cursor_allocations": 0,
+    "cursor_enters": 100001,
+    "decode_limits": {
+      "max_alloc_bytes": 1600016,
+      "max_keys": 0,
+      "max_nodes": 100001
+    },
+    "memory_usage": {
+      "aux_bytes": 0,
+      "key_table_bytes": 0,
+      "logical_size": 800000,
+      "node_count": 100001,
+      "node_storage_bytes": 1600016,
+      "primary_bytes": 0,
+      "total_bytes": 1600016
+    },
+    "memory_usage_allocations": 0,
+    "node_count": 100001,
+    "walk_allocated_bytes": 0,
+    "walk_allocations": 0,
+    "walk_nodes_per_sec": 134055563.867,
+    "walk_ns": 745966.8
+  }
+}

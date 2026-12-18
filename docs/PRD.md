@@ -4,10 +4,10 @@
 |---|---|
 | 文档名称 | fh_data —— 高性能通用文档数据树库产品需求文档 |
 | 产品/库名称 | **fh_data** |
-| 文档版本 | v2.4 |
+| 文档版本 | v2.5 |
 | 状态 | 生效 |
 | 日期 | 2026-12-18 |
-| 关联文档 | `README.md`、`docs/DESIGN.md`、`docs/FHBIN_SPEC.md`、`docs/UPGRADE.md`、`docs/adr/0003-tracing-baseline.md` |
+| 关联文档 | `README.md`、`docs/DESIGN.md`、`docs/FHBIN_SPEC.md`、`docs/UPGRADE.md`、`docs/CANONICAL.md`、`docs/REFACTOR_REPORT.md`、`docs/adr/0003-tracing-baseline.md`、`docs/adr/0004-refactor-0.4.md` |
 | 核心定位 | 面向无 schema 文档数据的高性能存储、访问、编辑与二进制编解码库 |
 | 实现语言 | 纯 Rust |
 | 二进制格式 | **FhBin** |
@@ -22,6 +22,7 @@
 | v2.2 | 2026-12-16 | FhBin 升级为 version 2 且为唯一格式（移除 v1 兼容）；新增可选解码资源限制（DecodeLimits）与短 tag 规范化要求 |
 | v2.3 | 2026-12-16 | 新增 JSON / TOML / MessagePack 格式支持 API 需求、映射与验收标准；默认构建包含三类格式 API；配套升级方案见 `docs/UPGRADE.md` |
 | v2.4 | 2026-12-18 | 接入 FastHIL 统一 `tracing` 故障追溯基线（FR-10 / AC-13）；`tracing`/`getrandom` 成为必需基础依赖，调整默认 feature 零依赖表述；新增 TraceContext 注入与 ≤1% 无 subscriber 开销门禁 |
+| v2.5 | 2026-12-18 | 0.4.0 重构需求：SourceMap/结构化诊断、共享 TraceContext helper、merge/来源/diff/patch、canonical 稳定摘要、可选轻量 schema、格式与 serde 解耦 feature 矩阵、流式访问与内存核算（FR-11 / AC-14） |
 
 ---
 
@@ -231,24 +232,24 @@
 
 ### FR-08 serde 互操作（P2，feature 开关）
 
-1. 通过 feature 提供 `Serialize` / `Deserialize`，用于与外部格式生态转换与集成；默认构建因格式支持 API 启用该 feature。
+1. 通过显式 feature `"serde"` 提供 `Serialize` / `Deserialize`，用于与外部格式生态转换与集成；0.4.0 起默认构建（`formats`）不再传递启用该 feature，需要时显式启用。
 2. 该能力定位为互操作路径，**不作为性能关键路径**；性能敏感场景使用原生接口与 FhBin。通用 serde 与 JSON / TOML / MessagePack 格式 API 共享值映射与错误约定。
 3. 反序列化产出 owned 文档；支持标量根、空容器、深层嵌套与转义键。
 4. 字节串由 `Deserialize` 正确接收；在文本类格式转换中可能出现有损表示需明确文档说明。
-5. 通过 `default-features = false` 且不启用任何格式/serde feature 时不含格式/serde 第三方依赖（仍保留必需的 `tracing` 故障追溯基础依赖），不影响核心库功能与性能。
+5. 通过 `default-features = false` 且不启用任何格式/serde/schema feature 时不含格式/serde 第三方依赖（仍保留必需的 `tracing`/`getrandom` 故障追溯基础依赖），不影响核心库功能与性能。
 
 ### FR-09 JSON / TOML / MessagePack 格式支持 API（P1，默认启用）
 
 **能力要求**
 
-1. **默认构建必须包含 JSON / TOML / MessagePack 三类格式支持 API**：`default = ["formats"]`，`formats = ["json", "toml", "msgpack"]`，各格式 feature 依赖 `serde` 与对应格式适配依赖。可通过 `default-features = false`（或关闭默认 feature）按需排除格式/serde 依赖，此时不得引入额外格式/serde 第三方依赖（必需的 `tracing` 基础依赖除外）且不影响核心 API、FhBin 编码结果与核心性能。
+1. **默认构建必须包含 JSON / TOML / MessagePack 三类格式支持 API**：`default = ["formats"]`，`formats = ["json", "toml", "msgpack"]`；0.4.0 起格式 feature 与 `serde` 解耦：`json`/`msgpack` 由自有实现提供、无第三方依赖，`toml` 仅使用 `toml_edit` 最小解析特性（不引入 `serde`），`serde` 为显式可选 feature。可通过 `default-features = false`（或关闭默认 feature）按需排除格式/serde/schema 依赖，此时不得引入额外格式/serde 第三方依赖（必需的 `tracing`/`getrandom` 基础依赖除外）且不影响核心 API、FhBin 编码结果与核心性能。
 2. 每种格式同时提供导入（解析为 `Doc`）与导出（从 `Doc` 生成），并支持借用输入与自有输入形式。
 3. 所有格式 API 统一返回 `Result<T, Error>`，复用现有错误模型并扩展明确错误类别；错误轻量、携带位置、无堆分配。格式错误类别约定：
    - JSON：语法错误 `InvalidSyntax`、重复键 `DuplicateKey`、整数溢出 `ParseIntOverflow`、浮点范围 `NumberOutOfRange`、非法 UTF-8 `InvalidUtf8`、不可表示值 `UnsupportedValue`；
    - TOML：根类型错误 `UnsupportedType`、不可表示值（`Null`/`Bin`）`UnsupportedValue`、语法错误 `InvalidSyntax`、重复键 `DuplicateKey`、非法 UTF-8 `InvalidUtf8`；
    - MessagePack：键类型非法 `InvalidKeyType`、扩展类型 `UnsupportedType`、无符号整数超范围 `ValueOutOfRange`、截断 `Truncated`/`UnexpectedEof`、重复键 `DuplicateKey`、深度超限 `DepthLimit`、非法 UTF-8 `InvalidUtf8`。
 4. 格式 API 的解析与输出遵循数据模型不变量：对象键唯一、嵌套深度 ≤ 128、单文档 ≤ 4 GiB、UTF-8 文本约束与数值范围约束。
-5. 格式 API 与通用 `serde` feature 共享值映射规则与错误约定；启用任意格式 feature 不改变其他 feature 的语义。
+5. 格式 API 与通用 `serde` feature 共享值映射规则与错误约定；启用任意格式 feature 不改变其他 feature 的语义，也不隐式启用 `serde`（0.4.0 起）。
 
 **JSON API 要求**
 
@@ -290,6 +291,18 @@
 6. 解码/编码/格式/限制错误在返回前于当前 Span 内输出 `warn`/`error` 级事件（target `fh_data`，消息 `fh_data.error`），字段含 `code`、可选 `pos`、`operation`、`format`、可选 `bytes`；不构造格式化字符串分配；保持 `Result<_, Error>` 语义、错误码与位置不变。
 
 ---
+
+### FR-11 通用文档/诊断/摘要/校验/流式底座（0.4.0，P1/P2）
+
+1. **文本源位置映射**：JSON / TOML 解析提供可选 `SourceMap`（`from_json_with_source`、`from_json_slice_with_source`、`from_json_owned_with_source`、`from_toml_with_source`、`from_toml_slice_with_source`、`from_toml_owned_with_source`），按节点路径/JSON Pointer 查询字节偏移与一基行/列区间（列按 Unicode 标量、终点开）；节点稀疏存储、查找有界内存、不复制源文本；不请求源位置的普通解析不增加分配；二进制格式无文本行列语义（仅字节偏移/路径）。
+2. **结构化诊断**：保留 `Error` 轻量 `Copy` 与既有 `Result` 兼容；提供零分配 `Diagnostic` / `ErrorDetail` 视图（`PathStack` 键/下标路径、期望/实际类型、字节区间、可选行列）与 `Doc::path_of` / `Doc::diagnose_error`；错误/诊断路径无格式化堆分配。
+3. **共享 TraceContext helper**：与 `fh_rpc` 25 字节线格式一致的编解码、十六进制字段、非零随机 ID/字段 helper 收敛到共享类型/适配层；`TraceContext`/`with_trace_context` 保持兼容；`fh_data.*` Span 命名与字段不变。
+4. **合并/来源/diff/patch**：`merge`/`merge_with_origin` 保留叶值来源（文档 ID + SourceMap span）；合并策略钩子（覆盖/保留/报错/数组追加/自定义）；冲突报告含双方来源与 pointer；确定性 `diff`（added/removed/changed）与带期望旧值校验的 `patch` 应用/校验；非法 patch 拒绝且不修改输入。
+5. **规范化内容哈希与流式摘要**：固定 `fh_data.canonical.v1\0` 前缀、类型 tag、长度前缀、对象键排序与 `Dec` 规范化规则（规范见 `docs/CANONICAL.md`）；提供 `canonical_bytes`/`stable_hash` 与外部 sink/流式摘要（大文档不额外整份缓冲，10 万节点无全量拷贝）；FhBin 字节格式不变。
+6. **可选轻量 Schema**：`feature = "schema"`（零第三方依赖）提供领域中立的类型/范围/枚举/必填/默认值/数组长度/路径约束描述符与批量校验（一次收集多个 `Diagnostic`，带路径、SourceMap 位置与错误码），支持默认值补齐与 JSON Schema 映射扩展点；feature 关闭时零代码/零依赖增量。
+7. **大文档流式访问与内存核算**：提供借用式零分配游标/访问器（Enter/Leave、路径、Skip/Stop）与内存/逻辑大小核算（节点存储、键表、主缓冲、aux、负载）及 `DecodeLimits` 映射；10 万节点遍历无额外整份分配，门禁无回归。
+8. **格式与 serde 解耦**：feature 矩阵与依赖闭包符合 FR-08/FR-09；`formats` 不传递启用 `serde`；构建时间与依赖面/体积改进须记录；保持格式行为与源位置能力。
+9. **API 稳定化与发布**：公共 API 快照、CHANGELOG、示例/COOKBOOK 与 API_STABILITY 同步；0.4.0 次版本发布并联动 FH 依赖基线；FH 侧集成验证在 workspace 就绪时执行。
 
 ## 6. 性能需求
 
@@ -392,7 +405,12 @@
 | BR-13 | 外部格式解析的对象重复键返回 `DuplicateKey`；键类型/UTF-8 约束按各格式规则校验并报错。 |
 | BR-14 | 格式不支持的值组合必须显式报错：JSON/TOML 的 `Bin`、TOML 的 `Null`、JSON 非有限 `Dec`、MessagePack `ext` 与超范围整数、TOML 根非对象等。 |
 | BR-15 | JSON / TOML / MessagePack 输出确定；解析结果满足数据模型不变量（键唯一、深度 ≤ 128、单文档 ≤ 4 GiB）。 |
-| BR-16 | 默认构建包含三类格式支持；通过关闭默认 feature 排除格式依赖时不引入额外第三方依赖且不改变核心行为与性能；启用格式能力不改变 FhBin 编码结果。 |
+| BR-16 | 默认构建包含三类格式支持；通过关闭默认 feature 排除格式依赖时不引入额外第三方依赖且不改变核心行为与性能；启用格式能力不改变 FhBin 编码结果；0.4.0 起格式 feature 不传递启用 `serde`（显式 `serde` feature 独立）。 |
+| BR-17 | 文本源位置映射覆盖任意节点路径且行列一基、列按 Unicode 标量、区间终点开；多字节/转义/嵌套/数组正确；畸形输入不 panic；不请求源位置时无额外分配；二进制格式不承诺文本行列。 |
+| BR-18 | 规范化内容编码确定性：相同语义文档不同键序/格式得到相同 `canonical_bytes`/`stable_hash`；`-0.0/0.0/NaN` 规范化规则固定；Text 与 Bin 域分离；流式摘要等于一次性摘要且大文档无全量输出缓冲。 |
+| BR-19 | `merge` 冲突报告包含双方来源与 pointer，可追溯每个叶值来源；`diff` 字节级确定且对象键序无关；`patch` 往返一致、非法指针/旧值不符/冲突/越界拒绝且不破坏输入。 |
+| BR-20 | 可选 `schema` 批量校验一次返回全部错误（路径/位置/错误码）；默认值补齐确定；feature 关闭零代码/零依赖增量；校验器不绑定 FH 领域语义。 |
+| BR-21 | 流式遍历/游标与内存核算 10 万节点零堆分配；`DecodeLimits` 映射与内存核算字段一致；不破坏 `Doc` 零拷贝与安全约束。 |
 
 ---
 
@@ -409,10 +427,11 @@
 | AC-07 | 比较与数值 | 比较规则、浮点往返、整数边界与非有限值处理正确。 |
 | AC-08 | 性能 | 第 6 章各项性能指标达到达标线或说明偏差与原因；完成与主流高性能 MessagePack 库的对照基准并满足 6.3 目标或说明差距。 |
 | AC-09 | 内存与规模 | 大对象无显著复杂度退化；超过 4 GiB 或深度 128 的输入返回错误。 |
-| AC-10 | serde | 默认构建启用时 Serialize/Deserialize 往返正确；`default-features = false` 且不启用格式/serde feature 时无额外依赖与性能影响。 |
+| AC-10 | serde | 显式启用 `serde` feature 时 Serialize/Deserialize 往返正确；`default-features = false` 且不启用格式/serde/schema feature 时无额外依赖与性能影响；0.4.0 起格式 feature 不传递启用 `serde`。 |
 | AC-11 | 文档一致 | README、PRD、DESIGN、UPGRADE 与实现能力一致；不支持项明确列出。 |
-| AC-12 | 格式支持 API | 默认构建包含 JSON/TOML/MessagePack 三类导入导出 API 且映射/错误/边界符合 FR-09；畸形输入不 panic；`--no-default-features` 下不含格式/serde 第三方依赖（仅保留 tracing 基础依赖）且核心性能不退化；feature 矩阵测试通过。 |
+| AC-12 | 格式支持 API | 默认构建包含 JSON/TOML/MessagePack 三类导入导出 API 且映射/错误/边界符合 FR-09；畸形输入不 panic；`--no-default-features` 下不含格式/serde/schema 第三方依赖（仅保留 tracing/getrandom 基础依赖）且核心性能不退化；feature 矩阵测试通过。 |
 | AC-13 | 统一 tracing 基线 | 默认依赖 `tracing`（必需、不可关闭），无 subscriber no-op 无全局初始化；Span 名称/级别/字段契约与 TraceContext 继承测试通过；错误事件含稳定字段且无格式化分配；无 subscriber 额外开销 ≤1% 且无新增堆分配并纳入基准门禁；与 `fh_rpc` 十六进制字段口径一致。 |
+| AC-14 | 0.4.0 重构底座 | SourceMap/诊断（路径+行列/类型/错误码）、merge 来源与冲突、确定性 diff/校验 patch、规范化哈希与流式摘要、可选 schema 批量校验、流式零分配遍历/内存核算、格式与 serde 解耦依赖树均通过对应测试与基准门禁；API 快照与文档同步；FH 侧集成证据归档（外部 workspace 缺失时记录阻塞）。 |
 
 ---
 
@@ -440,7 +459,7 @@
 | M3 | 编辑与构造器 | 编辑语义、freeze、复用与吞吐达标 |
 | M4 | 数值、比较、可选 serde | 功能验收通过 |
 | M5 | 性能调优与基准门禁 | 第 6 章指标达成或偏差受控 |
-| M6 | JSON / TOML / MessagePack 格式 API | 默认构建包含三类格式 API 与依赖；导入导出、值映射与错误规则测试通过；`--no-default-features` 无格式/serde 依赖（保留 tracing 基础依赖） |
+| M6 | JSON / TOML / MessagePack 格式 API | 默认构建包含三类格式 API 与依赖；导入导出、值映射与错误规则测试通过；`--no-default-features` 无格式/serde/schema 依赖（保留 tracing/getrandom 基础依赖） |
 | M7 | 格式性能与加固 | JSON / MessagePack 零拷贝与格式基准完成；畸形输入与 feature 矩阵测试通过 |
 
 ---

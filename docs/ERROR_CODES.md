@@ -66,6 +66,23 @@
 - 字段为静态/借用值，不构造格式化字符串；无 subscriber 时事件不产生输出且热路径不分配。
 - 对应 Span 字段与命名见 [docs/adr/0003-tracing-baseline.md](adr/0003-tracing-baseline.md) 与 README「故障追溯与 tracing 基线」。
 
+## 结构化诊断与 0.4.0 新能力错误映射
+
+0.4.0 不改变 `Error` 的 `Copy`/无堆分配形态与既有错误码；新增 API 复用并明确以下错误码：
+
+| 新能力 | 涉及错误码 | 说明 |
+|---|---|---|
+| `SourceMap` / `*_with_source` | `InvalidSyntax`、`DuplicateKey`、`InvalidUtf8`、`DepthLimit`、`LimitExceeded` 等 | 与对应 `from_*` 解析错误完全一致（仅额外返回 `SourceMap`）；源位置查询越界/不存在返回 `None` |
+| `Diagnostic` / `Doc::diagnose_error` | 原 `ErrorCode` 不变 | 诊断携带路径、期望/实际 `ValueTag`、字节区间与可选 `LineCol`；`Error::position()` 被解释为节点 id 以查询路径/位置；`Display` 不分配堆内存 |
+| `TraceContext::decode` | `Truncated` | 输入长度不是恰好 25 字节 |
+| `merge` / `merge_with_strategy(Error)` | `KeyExists` | 出现冲突且策略为 `Error`；空输入返回 `InvalidOperation`；输入文档读取非法文本/结构返回 `InvalidStructure` |
+| `diff` / `Patch` / `apply_patch` | `InvalidPath`、`KeyNotFound`、`KeyExists`、`IndexOutOfBounds`、`TypeMismatch`、`InvalidOperation` | 非法 JSON Pointer、缺失键、Add 已存在键、数组下标越界、父容器类型不符、空指针 Add/Remove 或旧值不匹配；失败不修改输入 |
+| `canonical_bytes` / `stable_hash` / `write_canonical` | `InvalidUtf8`、`DuplicateKey`、`LengthOverflow`、`InvalidStructure` | 非法 UTF-8 `Text`/对象键、重复对象键、长度超 `u32`；流式摘要与一次性相同 |
+| `Schema::validate` / `validate_schema` | `TypeMismatch`、`ValueOutOfRange`、`UnsupportedValue`、`UnsupportedType`、`KeyNotFound`、`InvalidUtf8` | 期望/实际 `ValueTag` 与路径填入 `Diagnostic`；缺失必填键 `KeyNotFound`、枚举不匹配 `UnsupportedValue`、额外属性 `UnsupportedType`、范围/数组长度 `ValueOutOfRange`、NaN 范围 `ValueOutOfRange` |
+| 流式访问 / 内存核算 | 无 | `DocCursor`/`walk_doc`/`memory_usage`/`to_decode_limits` 返回 `Option`/值，不 panic、零分配 |
+
+二进制格式（FhBin / MessagePack）没有文本行列信息；其 `Error::position()` 保持字节偏移语义，可配合 `Doc::path_of`/`Doc::diagnose_error` 得到节点路径与值类型，但不产生 `SourceMap` 行列。
+
 ## 位置与辅助字段约定
 
 - `pos` 对解码错误通常为输入字节偏移；对编辑/访问错误多为节点下标或容器下标；`Error::simple` 使用 `u32::MAX` 哨兵，`Error::position()` 返回 `None`。

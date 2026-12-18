@@ -225,7 +225,7 @@ fn msgpack_roundtrip(doc: &Doc<'static>) {
     }
 }
 
-#[cfg(feature = "json")]
+#[cfg(all(feature = "json", feature = "serde"))]
 fn json_approx_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     use serde_json::Value as V;
     match (a, b) {
@@ -347,15 +347,23 @@ fn property_random_docs_json_roundtrip_and_diff() {
         assert_eq!(sink, vec);
         // Differential: serde_json must parse our output to an equal Value as
         // directly serializing the document through serde.
-        let from_text: serde_json::Value = serde_json::from_str(&out).unwrap();
-        let via_serde = serde_json::to_value(&doc).unwrap();
-        // serde_json's default (non-float_roundtrip) parser can be 1 ULP off
-        // for some decimal literals; compare non-float numbers exactly and
-        // floats with a tight relative tolerance.
-        assert!(
-            json_approx_eq(&from_text, &via_serde),
-            "seed={seed} json={out} from={from_text} via={via_serde}"
-        );
+        #[cfg(feature = "serde")]
+        {
+            let from_text: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let via_serde = serde_json::to_value(&doc).unwrap();
+            // serde_json's default (non-float_roundtrip) parser can be 1 ULP
+            // off for some decimal literals; compare non-float numbers exactly
+            // and floats with a tight relative tolerance.
+            assert!(
+                json_approx_eq(&from_text, &via_serde),
+                "seed={seed} json={out} from={from_text} via={via_serde}"
+            );
+        }
+        #[cfg(not(feature = "serde"))]
+        {
+            let from_text: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let _ = from_text;
+        }
     }
 }
 

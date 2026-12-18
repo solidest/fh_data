@@ -28,6 +28,12 @@ pub struct TraceContext {
 }
 
 impl TraceContext {
+    /// Length of the portable little-endian wire layout in bytes
+    /// (`trace_id: u128`, `span_id: u64`, `trace_flags: u8`).
+    pub const LEN: usize = 25;
+    /// Alias for [`TraceContext::LEN`].
+    pub const WIRE_LEN: usize = 25;
+
     /// Creates a trace context, normalizing zero identifiers to 1.
     pub const fn new(trace_id: u128, span_id: u64, trace_flags: u8) -> Self {
         TraceContext {
@@ -36,6 +42,125 @@ impl TraceContext {
             trace_flags,
         }
     }
+
+    /// Creates a trace context with raw identifiers (zero preserved).
+    pub const fn from_raw(trace_id: u128, span_id: u64, trace_flags: u8) -> Self {
+        TraceContext {
+            trace_id,
+            span_id,
+            trace_flags,
+        }
+    }
+
+    /// Returns true when the sampled flag bit is set.
+    #[inline]
+    pub const fn is_sampled(&self) -> bool {
+        self.trace_flags & TRACE_FLAG_SAMPLED != 0
+    }
+
+    /// Encodes the 25-byte little-endian wire layout shared with `fh_rpc`.
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let mut out = [0u8; Self::LEN];
+        out[0..16].copy_from_slice(&self.trace_id.to_le_bytes());
+        out[16..24].copy_from_slice(&self.span_id.to_le_bytes());
+        out[24] = self.trace_flags;
+        out
+    }
+
+    /// Decodes a 25-byte little-endian wire context. Returns `Truncated` when
+    /// the slice is not exactly 25 bytes.
+    pub fn decode(src: &[u8]) -> Result<Self> {
+        if src.len() != Self::LEN {
+            return Err(Error::simple(ErrorCode::Truncated));
+        }
+        let mut t = [0u8; 16];
+        t.copy_from_slice(&src[0..16]);
+        let mut s = [0u8; 8];
+        s.copy_from_slice(&src[16..24]);
+        Ok(TraceContext {
+            trace_id: u128::from_le_bytes(t),
+            span_id: u64::from_le_bytes(s),
+            trace_flags: src[24],
+        })
+    }
+
+    /// Returns the lowercase 32-byte hex representation of `trace_id`.
+    pub fn trace_id_hex(&self) -> [u8; 32] {
+        format_trace_id(self.trace_id)
+    }
+
+    /// Returns the lowercase 16-byte hex representation of `span_id`.
+    pub fn span_id_hex(&self) -> [u8; 16] {
+        format_span_id(self.span_id)
+    }
+
+    /// Creates a child context with a fresh non-zero random span id.
+    pub fn child(&self) -> Self {
+        TraceContext {
+            trace_id: self.trace_id,
+            span_id: random_span_id(),
+            trace_flags: self.trace_flags,
+        }
+    }
+
+    /// Creates a fresh sampled root context with random non-zero identifiers.
+    pub fn random_root() -> Self {
+        TraceContext {
+            trace_id: random_trace_id(),
+            span_id: random_span_id(),
+            trace_flags: TRACE_FLAG_SAMPLED,
+        }
+    }
+}
+
+/// Generates a random non-zero 128-bit trace id.
+pub fn random_trace_id() -> u128 {
+    let mut buf = [0u8; 16];
+    if getrandom::fill(&mut buf).is_err() {
+        return 1;
+    }
+    let v = u128::from_le_bytes(buf);
+    if v == 0 {
+        1
+    } else {
+        v
+    }
+}
+
+/// Generates a random non-zero 64-bit span id.
+pub fn random_span_id() -> u64 {
+    let mut buf = [0u8; 8];
+    if getrandom::fill(&mut buf).is_err() {
+        return 1;
+    }
+    let v = u64::from_le_bytes(buf);
+    if v == 0 {
+        1
+    } else {
+        v
+    }
+}
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// Formats a 128-bit identifier as 32 lowercase hex bytes.
+pub fn format_trace_id(mut v: u128) -> [u8; 32] {
+    let mut out = [b'0'; 32];
+    for i in (0..32).rev() {
+        out[i] = HEX[(v & 0x0f) as usize];
+        v >>= 4;
+    }
+    out
+}
+
+/// Formats a 64-bit identifier as 16 lowercase hex bytes.
+pub fn format_span_id(mut v: u64) -> [u8; 16] {
+    let mut out = [b'0'; 16];
+    for i in (0..16).rev() {
+        out[i] = HEX[(v & 0x0f) as usize];
+        v >>= 4;
+    }
+    out
 }
 
 thread_local! {
@@ -75,48 +200,6 @@ fn set_current_trace_context(ctx: Option<TraceContext>) {
     let _ = CURRENT_TRACE.try_with(|c| c.set(ctx));
 }
 
-fn random_u128_nonzero() -> u128 {
-    let mut buf = [0u8; 16];
-    if getrandom::fill(&mut buf).is_err() {
-        return 1;
-    }
-    let v = u128::from_le_bytes(buf);
-    if v == 0 {
-        1
-    } else {
-        v
-    }
-}
-
-fn random_u64_nonzero() -> u64 {
-    let mut buf = [0u8; 8];
-    if getrandom::fill(&mut buf).is_err() {
-        return 1;
-    }
-    let v = u64::from_le_bytes(buf);
-    if v == 0 {
-        1
-    } else {
-        v
-    }
-}
-
-const HEX: &[u8; 16] = b"0123456789abcdef";
-
-fn hex_u128(mut v: u128, out: &mut [u8; 32]) {
-    for i in (0..32).rev() {
-        out[i] = HEX[(v & 0x0f) as usize];
-        v >>= 4;
-    }
-}
-
-fn hex_u64(mut v: u64, out: &mut [u8; 16]) {
-    for i in (0..16).rev() {
-        out[i] = HEX[(v & 0x0f) as usize];
-        v >>= 4;
-    }
-}
-
 struct TraceFields {
     trace_id_buf: [u8; 32],
     span_id_buf: [u8; 16],
@@ -131,27 +214,20 @@ impl TraceFields {
     fn new() -> TraceFields {
         let prev = current_trace_context();
         let (trace_id, span_id, parent_span_id, trace_flags) = match prev {
-            Some(p) => (
-                p.trace_id,
-                random_u64_nonzero(),
-                Some(p.span_id),
-                p.trace_flags,
-            ),
+            Some(p) => (p.trace_id, random_span_id(), Some(p.span_id), p.trace_flags),
             None => (
-                random_u128_nonzero(),
-                random_u64_nonzero(),
+                random_trace_id(),
+                random_span_id(),
                 None,
                 TRACE_FLAG_SAMPLED,
             ),
         };
-        let mut trace_id_buf = [b'0'; 32];
-        let mut span_id_buf = [b'0'; 16];
-        let mut parent_id_buf = [b'0'; 16];
-        hex_u128(trace_id, &mut trace_id_buf);
-        hex_u64(span_id, &mut span_id_buf);
-        if let Some(parent) = parent_span_id {
-            hex_u64(parent, &mut parent_id_buf);
-        }
+        let trace_id_buf = format_trace_id(trace_id);
+        let span_id_buf = format_span_id(span_id);
+        let parent_id_buf = match parent_span_id {
+            Some(parent) => format_span_id(parent),
+            None => [b'0'; 16],
+        };
         TraceFields {
             trace_id_buf,
             span_id_buf,

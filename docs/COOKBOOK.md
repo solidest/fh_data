@@ -144,7 +144,7 @@ match decode_with_limits(untrusted_bytes, limits) {
 
 ## 9. 外部格式互操作（JSON / TOML / MessagePack，默认启用）
 
-0.2.0 起默认构建启用 `formats`（包含 `json`、`toml`、`msgpack` 与 `serde`）；使用 `default-features = false` 可裁剪为纯核心。完整映射与限制见 [README.md](../README.md) 与 [docs/UPGRADE.md](UPGRADE.md)。
+0.2.0 起默认构建启用 `formats`（包含 `json`、`toml`、`msgpack`；0.4.0 起与 `serde` 解耦，不再传递启用 `serde`）；使用 `default-features = false` 可裁剪为仅保留 `tracing`/`getrandom` 必需基线依赖。完整映射与限制见 [README.md](../README.md) 与 [docs/UPGRADE.md](UPGRADE.md)。
 
 ```rust
 use fh_data::Doc;
@@ -190,3 +190,168 @@ mp.write_msgpack(&mut sink)?;
 - MessagePack 无符号整数 > `i64::MAX` 返回 `ValueOutOfRange`；`ext` 扩展类型返回 `UnsupportedType`；截断返回 `Truncated`，保留 tag `0xc1` 返回 `InvalidTag`。
 - TOML 大写日期/空格分隔等会按 RFC 3339 规范化（如 `1979-05-27 07:32:00Z` → `1979-05-27T07:32:00Z`）；反向输出为普通字符串，映射不可逆。
 - `write_json` / `write_msgpack` 先校验文档再写出（校验失败不会写入部分数据）；底层 `io::Write` 错误映射为 `InvalidOperation`。
+
+## 10. 源位置定位与结构化诊断（0.4.0）
+
+```rust
+use fh_data::{Doc, Error, ErrorCode, LineCol};
+
+let src = "{\n  \"server\": {\n    \"port\": \"oops\"\n  }\n}\n";
+let (doc, map) = Doc::from_json_with_source(src)?;
+let span = map.span_by_path(&doc, "server.port").unwrap();
+assert_eq!(src[span.byte_range()], "\"oops\"");
+assert_eq!(span.start(), LineCol { line: 3, column: 13 });
+
+// Any node can be resolved back to its document path (borrowing keys, zero alloc).
+let node = doc.get_path("server.port").unwrap();
+let path = doc.path_of(node.id()).unwrap();
+assert_eq!(path.to_pointer_string(), "/server/port");
+
+// Build a structured diagnostic from an Error whose position is a node id.
+let err = Error::new(ErrorCode::TypeMismatch, node.id());
+let diag = doc.diagnose_error(err, Some(&map));
+assert_eq!(diag.pointer(), "/server/port");
+assert_eq!(diag.start, Some(LineCol { line: 3, column: 13 }));
+// Binary formats have no line/column; only byte offsets/paths apply.
+# Ok::<(), fh_data::Error>(())
+```
+
+同样提供 `from_json_slice_with_source`、`from_json_owned_with_source` 与
+`from_toml_with_source` / `from_toml_slice_with_source` / `from_toml_owned_with_source`。
+普通解析接口不收集 span、无额外分配。
+
+## 11. 多文档合并、来源追踪与 diff/patch（0.4.0）
+
+```rust
+use fh_data::{merge_with_origin, merge_with_strategy, Diff, MergeInput, MergeStrategy, Patch};
+
+let base = Doc::from_json(r#"{"a":1,"arr":[1,2]}"#)?;
+let overlay = Doc::from_json(r#"{"a":2,"arr":[3],"new":true}"#)?;
+let inputs = [
+    MergeInput { id: "base.json", doc: &base, source_map: None },
+    MergeInput { id: "overlay.json", doc: &overlay, source_map: None },
+];
+let res = merge_with_origin(&inputs)?;
+assert_eq!(res.doc.get_path("a").unwrap().as_i64(), Some(2));
+assert_eq!(res.origins.origin_by_path(&res.doc, "a").unwrap().doc_id, "overlay.json");
+assert_eq!(res.conflicts[0].pointer, "/arr");
+
+let appended = merge_with_strategy(&inputs, MergeStrategy::AppendArrays)?;
+assert_eq!(appended.get_path("arr[2]").unwrap().as_i64(), Some(3));
+
+let diff = base.diff(&overlay);
+let patch: Patch = diff.to_patch();
+patch.validate(&base)?;
+let patched = patch.apply(&base)?;
+assert!(diff(&patched, &overlay).is_empty());
+# Ok::<(), fh_data::Error>(())
+```
+
+对象合并保留左侧成员顺序并追加右侧新成员；数组除 `AppendArrays` 外整体替换。
+`Conflict` 同时给出 `left`/`right` 的 `Origin`（文档 id + `SourceSpan` 行列）与双方
+`ValueTag`；自定义策略可实现 `MergePolicy` 或传入闭包。`Diff::to_bytes()` 输出确定性
+字节串；patch 的 `Add/Remove/Replace` 会校验期望旧值，非法 patch 返回 `Err` 且不改输入。
+
+## 12. 规范化摘要与流式 hashing（0.4.0）
+
+```rust
+use fh_data::{stable_hash, CanonicalSink, StableHasher};
+
+let a = Doc::from_json(r#"{"b":1,"a":true}"#)?;
+let b = Doc::from_json(r#"{"a":true,"b":1}"#)?;
+assert_eq!(stable_hash(&a)?, stable_hash(&b)?);      // 键序无关
+assert_eq!(a.canonical_bytes()?, b.canonical_bytes()?);
+
+// Streaming digest without a full canonical buffer; equivalent to one-shot.
+let mut h = StableHasher::new();
+h.write_doc(&a)?;
+assert_eq!(h.finalize(), a.stable_hash()?);
+
+// Plug in a custom sink (e.g. external hasher or writer).
+let mut out = Vec::new();
+fh_data::write_canonical(&a, &mut out)?;
+# Ok::<(), fh_data::Error>(())
+```
+
+规范固定前缀 `fh_data.canonical.v1\0`、类型 tag、`u32` 长度、对象键原始字节排序、
+`Dec` NaN/±0 规范化、Text/Bin 域分离；完整规范与测试向量见
+[docs/CANONICAL.md](CANONICAL.md)。`CanonicalSink` 可接入外部 hasher。
+
+## 13. 轻量 Schema 批量校验（`feature = "schema"`，0.4.0）
+
+```rust
+#[cfg(feature = "schema")]
+{
+    use fh_data::{validate_schema, Schema};
+
+    let schema = Schema::object(
+        vec![
+            (b"name".to_vec(), Schema::text(Some(1), Some(32))),
+            (b"port".to_vec(), Schema::int(Some(1), Some(65535)).with_default(fh_data::Value::Int(8080))),
+        ],
+        vec![b"name".to_vec()],
+        false,
+    );
+    let (doc, map) = Doc::from_json_with_source("{\"name\": \"ok\", \"port\": 99999}")?;
+    let errors = validate_schema(&doc, &schema, Some(&map));
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].pointer(), "/port");
+    let filled = schema.apply_defaults(&Doc::from_json("{\"name\": \"x\"}")?)?;
+    assert_eq!(filled.get_path("port").unwrap().as_i64(), Some(8080));
+}
+# Ok::<(), fh_data::Error>(())
+```
+
+支持类型/范围/枚举/必填/默认值/数组长度/路径约束；`validate_schema` 单次收集全部
+错误（`Diagnostic` 含路径、错误码、期望/实际类型与可选 SourceMap 行列）。
+`JsonSchemaMapping`/`Schema::to_json_schema` 提供 JSON Schema 映射扩展点；关闭
+`schema` feature 零代码/零依赖增量。FH 领域语义仍由 `fh_spec` 实现。
+
+## 14. 大文档零分配流式遍历与内存核算（0.4.0）
+
+```rust
+use fh_data::{walk_doc, DecodeLimits, DocCursor, DocVisitor, NodeView, PathStack, VisitControl};
+
+struct Count(usize);
+impl<'d> DocVisitor<'d> for Count {
+    fn enter(&mut self, _node: NodeView<'d>, _depth: usize, _path: &PathStack<'d>) -> VisitControl {
+        self.0 += 1;
+        VisitControl::Continue
+    }
+}
+let mut c = Count(0);
+walk_doc(&doc, &mut c);
+assert_eq!(c.0, doc.node_count());
+
+// Manual cursor: enter/leave events, path, skip children.
+let mut cursor = DocCursor::new(&doc);
+while let Some(item) = cursor.next() {
+    let _ = (item.event, item.depth, item.node.tag());
+    let _ptr = cursor.path().to_pointer_string(); // allocates only if you ask for a String
+}
+
+let mem = doc.memory_usage();
+assert_eq!(mem.total_bytes, mem.node_storage_bytes + mem.key_table_bytes + mem.primary_bytes + mem.aux_bytes);
+let limits: DecodeLimits = DecodeLimits::from_memory_usage(&mem);
+# Ok::<(), fh_data::Error>(())
+```
+
+`walk_doc`/`DocCursor`/`memory_usage` 在 10 万节点文档上均零堆分配；`DocMemory`
+给出逻辑大小、节点存储、键表、主缓冲、aux 与总使用字节；`to_decode_limits()`
+映射节点/键表预算供 `decode_with_limits` 使用。游标的 `path()` 借用文档，不分配。
+
+## 15. 共享 `TraceContext` 线格式 helper（0.4.0）
+
+```rust
+use fh_data::TraceContext;
+
+let ctx = TraceContext::from_raw(0x0102030405060708090a0b0c0d0e0f10, 0x1112131415161718, 0x01);
+let wire: [u8; 25] = ctx.encode();       // 16B trace_id LE + 8B span_id LE + 1B flags
+assert_eq!(TraceContext::decode(&wire)?, ctx);
+assert_eq!(&ctx.trace_id_hex(), b"0102030405060708090a0b0c0d0e0f10");
+assert_eq!(&ctx.span_id_hex(), b"1112131415161718");
+# Ok::<(), fh_data::Error>(())
+```
+
+与 `fh_rpc` PREAMBLE 的 25 字节 `trace_context` 布局一致；`with_trace_context`
+保留既有注入语义。

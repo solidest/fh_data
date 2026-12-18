@@ -5,6 +5,7 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::fhbin::DecodeLimits;
 use crate::node::ValueTag;
 use crate::num::{parse_f64_bytes, parse_i64_bytes, write_f64};
+use crate::source::{SourceMap, SourceMapBuilder};
 
 impl<'a> Doc<'a> {
     /// Strict RFC 8259 JSON parser. Unescaped strings and object keys borrow
@@ -94,6 +95,50 @@ impl<'a> Doc<'a> {
         res
     }
 
+    /// Strict JSON parser with a source map keyed by document node id.
+    ///
+    /// Unescaped strings/keys still borrow `src`; the returned map records
+    /// byte/line/column spans without retaining a second copy of the input.
+    pub fn from_json_with_source(src: &'a str) -> Result<(Doc<'a>, SourceMap)> {
+        parse_json_source_with_span(src)
+    }
+
+    /// Parses a UTF-8 JSON byte slice and returns its source map.
+    pub fn from_json_slice_with_source(src: &'a [u8]) -> Result<(Doc<'a>, SourceMap)> {
+        parse_json_slice_source_with_span(src)
+    }
+
+    /// Parses owned JSON text and returns a source map; the input `String`
+    /// buffer is moved into the document without copying.
+    pub fn from_json_owned_with_source(src: String) -> Result<(Doc<'static>, SourceMap)> {
+        let _span = crate::trace::span_from_json();
+        let len = src.len();
+        let parsed = parse_json_doc_impl::<true>(src.as_str(), DecodeLimits::unlimited());
+        let res = match parsed {
+            Ok((parsed, map)) => {
+                let Doc { store } = parsed;
+                let Store {
+                    nodes, keys, aux, ..
+                } = store;
+                Ok((
+                    Doc {
+                        store: Store {
+                            nodes,
+                            keys,
+                            owned: src.into_bytes(),
+                            borrowed: &[],
+                            aux,
+                        },
+                    },
+                    map.unwrap_or_default(),
+                ))
+            }
+            Err(e) => Err(e),
+        };
+        crate::trace::record_result("from_json", "json", Some(len), &res);
+        res
+    }
+
     /// Writes compact deterministic JSON into a newly allocated `String`.
     ///
     /// ```
@@ -164,6 +209,27 @@ fn parse_json_slice_with_span(src: &[u8], limits: DecodeLimits) -> Result<Doc<'_
     res
 }
 
+fn parse_json_source_with_span(src: &str) -> Result<(Doc<'_>, SourceMap)> {
+    let _span = crate::trace::span_from_json();
+    let res = parse_json_doc_impl::<true>(src, DecodeLimits::unlimited());
+    let res = res.map(|(doc, map)| (doc, map.unwrap_or_default()));
+    crate::trace::record_result("from_json", "json", Some(src.len()), &res);
+    res
+}
+
+fn parse_json_slice_source_with_span(src: &[u8]) -> Result<(Doc<'_>, SourceMap)> {
+    let _span = crate::trace::span_from_json();
+    let res = match core::str::from_utf8(src) {
+        Ok(s) => match parse_json_doc_impl::<true>(s, DecodeLimits::unlimited()) {
+            Ok((doc, map)) => Ok((doc, map.unwrap_or_default())),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(Error::new(ErrorCode::InvalidUtf8, e.valid_up_to() as u32)),
+    };
+    crate::trace::record_result("from_json", "json", Some(src.len()), &res);
+    res
+}
+
 fn to_json_vec_inner(doc: &Doc<'_>) -> Result<Vec<u8>> {
     validate_json_doc(doc)?;
     let cap = primary_len(doc)
@@ -184,8 +250,15 @@ fn write_json_inner(doc: &Doc<'_>, out: &mut impl std::io::Write) -> Result<()> 
 }
 
 fn parse_json_doc(src: &str, limits: DecodeLimits) -> Result<Doc<'_>> {
+    parse_json_doc_impl::<false>(src, limits).map(|(doc, _)| doc)
+}
+
+fn parse_json_doc_impl<const TRACK: bool>(
+    src: &str,
+    limits: DecodeLimits,
+) -> Result<(Doc<'_>, Option<SourceMap>)> {
     check_input_len(src.len())?;
-    let mut p = Parser {
+    let mut p = Parser::<TRACK> {
         src,
         bytes: src.as_bytes(),
         pos: 0,
@@ -193,6 +266,11 @@ fn parse_json_doc(src: &str, limits: DecodeLimits) -> Result<Doc<'_>> {
         scratch: String::new(),
         limits,
         limited: !limits.is_unlimited(),
+        map: if TRACK {
+            Some(SourceMapBuilder::new(src))
+        } else {
+            None
+        },
         builder: DocBuilder::with_source(src.as_bytes()),
     };
     p.skip_ws();
@@ -204,7 +282,8 @@ fn parse_json_doc(src: &str, limits: DecodeLimits) -> Result<Doc<'_>> {
     }
     let doc = p.builder.finish()?;
     validate_unique(&doc)?;
-    Ok(doc)
+    let map = p.map.map(SourceMapBuilder::finish);
+    Ok((doc, map))
 }
 
 enum JsonStr<'a> {
@@ -212,7 +291,7 @@ enum JsonStr<'a> {
     Escaped,
 }
 
-struct Parser<'a> {
+struct Parser<'a, const TRACK: bool> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
@@ -220,10 +299,11 @@ struct Parser<'a> {
     scratch: String,
     limits: DecodeLimits,
     limited: bool,
+    map: Option<SourceMapBuilder>,
     builder: DocBuilder<'a>,
 }
 
-impl<'a> Parser<'a> {
+impl<'a, const TRACK: bool> Parser<'a, TRACK> {
     #[inline]
     fn err(&self, code: ErrorCode) -> Error {
         Error::new(code, self.pos as u32)
@@ -262,11 +342,13 @@ impl<'a> Parser<'a> {
 
     fn parse_value(&mut self) -> Result<()> {
         self.check_limits()?;
+        let start = self.pos;
+        let node_id = self.builder.nodes.len() as u32;
         let b = match self.bytes.get(self.pos) {
             Some(&b) => b,
             None => return Err(self.err(ErrorCode::InvalidSyntax)),
         };
-        match b {
+        let res = match b {
             b'{' => self.parse_object(),
             b'[' => self.parse_array(),
             b'"' => {
@@ -297,7 +379,13 @@ impl<'a> Parser<'a> {
             }
             b'-' | b'0'..=b'9' => self.parse_number(),
             _ => Err(self.err(ErrorCode::InvalidSyntax)),
+        };
+        if res.is_ok() && TRACK {
+            if let Some(map) = self.map.as_mut() {
+                map.record(node_id, start, self.pos);
+            }
         }
+        res
     }
 
     fn expect_literal(&mut self, lit: &[u8]) -> Result<()> {

@@ -18,12 +18,16 @@ foundation libraries (`fh_data`, `fh_rpc`, `fh_bus`, `fh_rt`, `fh_sup`,
   `fh.trace_id` / `fh.span_id` / `fh.parent_span_id` / `fh.trace_flags`; error
   events carry `code` / `pos` / `operation` / `format` / `bytes`
   (see `docs/adr/0003-tracing-baseline.md`).
-- No schema handling in this library (owned by FastHIL `fh_spec`); the library
-  does not track `Cargo.lock` (consuming workspaces lock transitive
+- No FH-domain schema semantics in this library (owned by FastHIL `fh_spec`);
+  0.4.0 adds optional domain-neutral schema descriptors/validation under
+  `feature = "schema"` (zero third-party dependencies; off by default). The
+  library does not track `Cargo.lock` (consuming workspaces lock transitive
   dependencies).
 - Format support (`json` / `toml` / `msgpack`) is enabled by default via
-  `formats`; `default-features = false` removes format/`serde` dependencies but
-  retains the tracing baseline.
+  `formats`; since 0.4.0 `formats` no longer enables `serde` (`json`/`msgpack`/
+  `schema` add no third-party dependencies; `toml` uses `toml_edit` parse
+  features only); `default-features = false` removes format/`serde`/`schema`
+  dependencies but retains the required `tracing`/`getrandom` baseline.
 - MSRV is Rust 1.85 for library targets (dev-dependencies such as `zerompk` may
   require newer toolchains).
 
@@ -32,9 +36,10 @@ foundation libraries (`fh_data`, `fh_rpc`, `fh_bus`, `fh_rt`, `fh_sup`,
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --no-default-features --all-targets -- -D warnings
 cargo test --no-fail-fast
 cargo test --no-default-features --no-fail-fast
-for f in "" json toml msgpack serde; do
+for f in "" json toml msgpack schema serde formats; do
   cargo test --no-default-features ${f:+--features "$f"} --no-fail-fast
 done
 cargo +1.85.0 check --all-features --lib

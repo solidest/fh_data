@@ -5,7 +5,7 @@
 | 文档名称 | fh_data 外部格式支持升级方案（JSON / TOML / MessagePack） |
 | 版本 | v1.0 |
 | 日期 | 2026-12-16 |
-| 状态 | 已实施（v0.2.0） |
+| 状态 | 已实施（v0.2.0；v0.4.0 迁移 TOML 解析器并与 `serde` 解耦，见 §11） |
 | 对应需求 | `docs/PRD.md` v2.3 |
 | 对应设计 | `docs/DESIGN.md` v1.3 |
 | 升级目标 | 在不影响核心 FhBin 性能的前提下，使默认构建包含 JSON、TOML、MessagePack 三类格式支持 API（已于 0.2.0 实施完成：`default = ["formats"]`） |
@@ -23,7 +23,7 @@
 本次升级目标：
 
 1. 默认构建必须包含 JSON、TOML、MessagePack 三种格式的**支持 API**，覆盖解析（导入为 `Doc`）与生成（从 `Doc` 编码）两个方向。
-2. 三种格式能力通过 Cargo feature 提供并纳入默认 feature（`default = ["formats"]`）；仍支持通过 `default-features = false` 关闭默认 feature，此时保持核心零第三方依赖且核心 FhBin 性能不受影响。
+2. 三种格式能力通过 Cargo feature 提供并纳入默认 feature（`default = ["formats"]`）；仍支持通过 `default-features = false` 关闭默认 feature，此时仅保留必需 `tracing`/`getrandom` 基线依赖且核心 FhBin 性能不受影响。
 3. API 统一遵循 `fh_data` 既有值模型、错误模型、所有权语义与安全约束。
 4. 明确格式映射、边界行为与性能定位，并给出可执行的阶段性实施方案。
 
@@ -69,24 +69,26 @@
 
 | Feature | 依赖关系 | 提供能力 | 说明 |
 |---|---|---|---|
-| 默认（`default = ["formats"]`） | `formats` | FhBin / 访问 / 编辑 / 构造 + 三类格式 API | 默认构建包含三类格式支持 |
-| `serde` | `dep:serde` | 通用 `Serialize` / `Deserialize` | 经格式 feature 默认启用；可独立关闭/启用 |
-| `json` | `serde`、`dep:serde_json` | JSON API | 单独启用 |
-| `toml` | `serde`、`dep:toml` | TOML API | 单独启用 |
-| `msgpack` | `serde`、`dep:rmp-serde` | MessagePack API | 单独启用 |
-| `formats` | `json` + `toml` + `msgpack` | 全部格式 API | 聚合便利 feature |
+| 默认（`default = ["formats"]`） | `formats` | FhBin / 访问 / 编辑 / 构造 + 三类格式 API | 默认构建包含三类格式支持（0.4.0 起不隐含 `serde`） |
+| `serde` | `dep:serde` | 通用 `Serialize` / `Deserialize` | 0.4.0 起显式启用，独立于格式 feature |
+| `json` | 无 | JSON API + `*_with_source` | 自有严格解析/写出 |
+| `toml` | `dep:toml_edit`（`parse`,`unbounded`） | TOML API + `*_with_source` | 无 `serde`/`toml` 传递依赖 |
+| `msgpack` | 无 | MessagePack API | 自有严格解析/写出 |
+| `formats` | `json` + `toml` + `msgpack` | 全部格式 API | 聚合便利 feature（不隐含 `serde`/`schema`） |
+| `schema` | 无 | 轻量 Schema 批量校验（可选） | 默认关闭；见 ADR 0004 §2.6 |
 
 说明：
 
-- 上述依赖为实现首期（适配器路径）建议；公共 API 与格式语义不依赖具体底层 crate，后续可替换为自研解析/解码实现。
-- 格式 feature 默认启用（`default = ["formats"]`）；通过 `default-features = false` 可关闭全部格式 feature，此时对核心库无任何额外依赖。
+- 0.4.0 已落地解耦：JSON/MessagePack/TOML 解析写出由自有适配实现承担；TOML 仅使用 `toml_edit` 的 `parse`/`unbounded` 特性获取语法树与源 span，不引入 `toml`/`serde` 传递依赖。
+- 格式 feature 默认启用（`default = ["formats"]`）；通过 `default-features = false` 可关闭全部格式 feature，此时仅保留必需的 `tracing`/`getrandom` 基线依赖，无额外格式/serde/schema 依赖。
 - 格式依赖进入默认构建但必须隔离在格式模块内，不得进入核心 FhBin/访问/构造热路径。
+- 依赖闭包（`cargo tree --no-default-features --features formats -e normal`）由 0.3.0 的 38 行降至 0.4.0 的 20 行（含根与 proc-macro 重复行），详见 `docs/REFACTOR_REPORT.md` §3.3。
 
 ### 4.2 与 `serde` 的关系
 
 - 三种格式 API 面向直接使用 `Doc` 的场景，提供稳定的专用接口。
 - 通用 `serde` feature 继续用于与自定义 serde 类型、其他序列化框架的集成；两种路径共享同一套值映射规则与错误约定。
-- 若底层实现复用 serde 生态，格式 feature 可依赖 `serde`，但 `serde` 单独启用时不隐含任何格式依赖。
+- 0.4.0 起格式 feature 不再依赖 `serde`；`serde` 单独启用时不隐含任何格式依赖，格式与 serde 组合使用需显式同时启用（如 `features = ["formats", "serde"]`）。
 
 ---
 
@@ -215,9 +217,9 @@ impl Doc<'_> {
 |---|---|
 | FhBin 格式 | 不修改 |
 | 现有公开 API | 不修改、不删除；新增格式 API 为增量 |
-| 默认 feature | 由 `default = []` 变为 `default = ["formats"]`，默认构建包含 `serde` 与三类格式依赖；核心 API/FhBin 行为不变 |
-| `serde` feature | 保持现有行为；格式 feature 依赖它，单独启用时语义不变 |
-| 关闭默认 feature | `default-features = false` 时依赖树无第三方依赖，核心功能与测试不受影响 |
+| 默认 feature | 由 `default = []` 变为 `default = ["formats"]`；0.4.0 起默认构建包含三类格式 API 但不包含 `serde`；核心 API/FhBin 行为不变 |
+| `serde` feature | 保持现有行为；0.4.0 起格式 feature 不再依赖它，需显式启用 |
+| 关闭默认 feature | `default-features = false` 时仅保留必需 `tracing`/`getrandom` 基线依赖，核心功能与测试不受影响 |
 | 错误枚举 | 新增扩展变体；保持 `#[non_exhaustive]` 兼容 |
 | 版本 | 已发布 0.2.0（默认 `formats`）；PRD v2.3、DESIGN v1.3、本升级方案 v1.0 |
 
@@ -345,13 +347,14 @@ impl Doc<'_> {
 1. **JSON 零拷贝**：已实现借用解析（`from_json` / `from_json_slice`）：无转义字符串与对象键直接引用输入缓冲；转义结果经可复用解析暂存写入文档 `aux` 缓冲，避免逐字符串临时分配；`from_json_owned` 将输入 `String` 缓冲直接移入文档（无复制）。
 2. **JSON 输出**：仅提供紧凑、确定性的 `to_json_string` / `to_json_vec` 与流式 `write_json`；不提供美化缩进或选项接口。
 3. **TOML 日期时间**：统一映射为规范化 RFC 3339 文本 `Text`（如 `1979-05-27 07:32:00Z` → `1979-05-27T07:32:00Z`、小数秒去除尾随零）；反向写出按普通 TOML 字符串输出，不可逆；不提供来源/类型辅助接口。
-4. **TOML 解析实现**：使用 `toml` 0.8（启用 `preserve_order` 保持表键顺序与 `unbounded` 解除默认 80 层限制）；自有词法预扫描按 128 容器上限精确校验数组/内联表/点号键/表头深度（含字符串、字面量字符串、注释跳过），超限返回 `DepthLimit`；深度 >16 的文档在专用 16 MiB 栈线程中解析，避免 `toml` 内部递归在调用方小栈（如 2 MiB 测试线程）上溢出。TOML 保持 owned 文档，作为基线性能记录（不作为零拷贝或核心性能达标线）。
+4. **TOML 解析实现**：0.2.0 使用 `toml` 0.8；0.4.0 迁移到 `toml_edit` 0.22（`default-features = false, features = ["parse", "unbounded"]`，无 `serde`），经 `ImDocument::parse` 读取 `Table`/`Item`/`Value` 并保留源 span；自有词法预扫描仍按 128 容器上限精确校验数组/内联表/点号键/表头深度（含字符串、字面量字符串、注释跳过），超限返回 `DepthLimit`；深度 >16 的文档在专用 16 MiB 栈线程中解析，避免解析器递归在调用方小栈（如 2 MiB 测试线程）上溢出。TOML 保持 owned 文档，作为基线性能记录（不作为零拷贝或核心性能达标线）。
 5. **MessagePack 实现**：自有严格解码/确定性编码实现（不依赖 serde 中间表示），`from_msgpack` 对 `str`/`bin`/map 键零拷贝引用输入；`from_msgpack_owned` 直接移动输入 `Vec<u8>` 为主缓冲不复制；编码整数按最短 tag、`Dec` 固定 `float64`（`0xcb`，位型保留），对象顺序保持；对象键合法 UTF-8 编码为 `str`、非法 UTF-8 编码为 `bin` 保持字节语义；`ext` 保持 `UnsupportedType`，不静默丢弃类型信息；时间戳等扩展后续按需求扩展。
-6. **依赖选型与 MSRV**：`serde`/`serde_json`/`rmp-serde`/`toml` 版本与 feature 见 `Cargo.toml`；`rust-version = "1.85"`（受默认 feature 依赖 `rmp-serde`/`rmpv` 1.85 MSRV 与核心 `const` 数值转位 API 1.83 约束；高于 `serde_json` 1.71 与 `toml` 1.66；MSRV 适用于库及正常依赖，基准/测试 dev-dependencies 如 `zerompk` 需更新工具链）。`serde_json` / `rmp-serde` 按 PRD feature 依赖约定保留声明，JSON/MessagePack 解析编码由本库自有实现提供以精确控制严格语法、错误码、零拷贝与确定性；TOML 通过 `toml` crate 解析、由自有确定性写出器生成。`default-features = false` 时依赖树仅含 `fh_data` 本身。
+6. **依赖选型与 MSRV**：0.4.0 起库可选依赖为 `serde`（仅 `serde` feature）与 `toml_edit`（仅 `toml` feature，`default-features = false, features = ["parse", "unbounded"]`）；`serde_json`/`rmp-serde`/`toml` 仅保留为 dev-dependencies 供基准/对照与测试使用，不进入库依赖树。JSON/MessagePack/TOML 的解析与写出均由本库适配层提供，TOML 通过 `toml_edit::ImDocument` 读取语法树/span、由自有确定性写出器生成。`rust-version = "1.85"`（受核心 `const` 数值转位 API 1.83 与可选依赖/测试工具链约束；MSRV 适用于库及正常依赖，dev-dependencies 如 `zerompk` 需更新工具链）。`default-features = false` 时依赖树仅含 `fh_data` 与必需 `tracing`/`getrandom` 基线闭包。
 7. **错误与 I/O**：新增 `UnsupportedType`、`UnsupportedValue`、`InvalidKeyType`、`ValueOutOfRange`、`InvalidSyntax` 已记录于 `docs/ERROR_CODES.md`；`write_json` / `write_msgpack` 的底层 `io::Write` 失败映射为 `InvalidOperation`，写出前先完成文档校验避免部分输出。
 
 8. **外部格式资源限制（后置完善）**：复用现有 `DecodeLimits`，新增 `from_json_with_limits`、`from_json_slice_with_limits`、`from_json_owned_with_limits`、`from_msgpack_with_limits`、`from_msgpack_owned_with_limits`、`from_toml_with_limits`；按节点数/键数/逻辑分配字节（节点 16B、KeyRef 8B + aux/转义暂存）约束不可信输入，超限返回 `LimitExceeded`；默认入口保持不受限且不改变正常路径行为。限制说明见 README/DESIGN，测试见 `tests/format_limits.rs`。
 10. **0.3.0 tracing 基线（后置依赖调整）**：按 FastHIL ARCHITECTURE §8.11 / ADR 0003，`tracing = "0.1"` 与 `getrandom = "0.4"` 成为必需默认依赖（不通过 feature 关闭），新增 trace 级 Span/错误事件与 `TraceContext`/`with_trace_context`；上文的“核心零第三方依赖”表述由“关闭格式/serde 依赖后仅保留 tracing 基础依赖”取代。
+11. **0.4.0 重构实现**：SourceMap/Diagnostic（`source.rs`/`diagnostic.rs`）、共享 TraceContext helper（`trace.rs`）、merge/diff/patch（`merge.rs`/`diff.rs`）、canonical v1 流式摘要（`canonical.rs`，规范 `docs/CANONICAL.md`）、可选 schema（`schema.rs`，feature `schema`）、流式游标/内存核算（`stream.rs`）、格式/serde 解耦（§4）与基准/验收见 `docs/REFACTOR_REPORT.md`、`docs/adr/0004-refactor-0.4.md`。
 9. **测试与基准工程完善（后置加固）**：新增 JSON/TOML/MessagePack curated conformance 用例与参考实现差分（`tests/conformance_*.rs`）；确定性属性往返/编辑模型测试（`tests/property_roundtrip.rs`）；格式分配、零拷贝、短写/失败 writer 测试（`tests/format_alloc.rs`）；TOML 词法深度扫描测试（`tests/toml_scanner.rs`）；错误元数据测试（`tests/error_metadata.rs`）；API 契约、并发读与 doctests/compile-fail 示例（`tests/contract.rs`、`crate/format` 文档）；FhBin 整数边界 golden 与嵌套数组索引测试（`tests/encoder_boundaries.rs`）。Fuzz 目标新增 `fhbin_encode`、`docmut_edit` 并扩展格式 writer 覆盖；CI 增加跨平台（Linux/macOS/Windows）、覆盖率上传、fuzz 构建检查、doc tests 与 1.85 库目标 MSRV 检查；格式基准新增 `formats_baseline.json` 固定语料校验和/吞吐/分配数门禁。
 
 *升级方案结束。实施过程中若发现与 PRD/DESIGN 不一致，以 PRD 需求为准并同步修订本文档与 DESIGN。*
